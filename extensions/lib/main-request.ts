@@ -3,12 +3,8 @@
  *
  * Pi has no public handle on the latest request, so it is observed at the
  * provider entry: the wrapper only records, forwarding every call unchanged.
- * A side request then re-sends the same message array plus its own tail, which
- * is what makes a review thread or `/btw` cheap — the prefix stays cached.
- *
- * Lives here rather than in one extension because two features need it (btw and
- * the review slider), and double-decorating the same provider would make one of
- * them blind to the main request.
+ * A `/btw` request re-sends the same message array plus its own tail, so the
+ * prefix stays cached.
  */
 
 import type { ExtensionAPI, ExtensionContext, ProviderConfig } from "@earendil-works/pi-coding-agent";

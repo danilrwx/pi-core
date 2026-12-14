@@ -77,9 +77,6 @@ export default function readWatch(pi: ExtensionAPI) {
       if (await current.check(path)) return { block: true, reason: `File changed since last read: ${JSON.stringify(path)}. Read it again before editing.` };
       if (generation !== epoch) return { block: true, reason: "Session changed during file check" };
       current.beginWrite(path); writes.set(event.toolCallId, path);
-    } else if (event.toolName === "propose_change") {
-      // The tool may write the file itself after the user accepts the diff.
-      current.beginWrite(path); writes.set(event.toolCallId, path);
     }
   });
   pi.on("tool_result", async (event) => {

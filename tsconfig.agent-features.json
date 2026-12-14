@@ -22,12 +22,9 @@
     "extensions/prefix/*.ts",
     "extensions/question/*.ts",
     "extensions/todo/*.ts",
-    "extensions/nvim/*.ts",
     "extensions/index/*.ts",
     "extensions/rtk/*.ts",
     "extensions/usage/*.ts",
-    "extensions/batch/*.ts",
-    "extensions/walkthrough/*.ts",
-    "extensions/review/*.ts"
+    "extensions/batch/*.ts"
   ]
 }

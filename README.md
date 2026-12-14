@@ -71,7 +71,7 @@ Optional extensions such as `permission`, `context`, and `interactive-shell` are
 intentionally not in the default manifest; add them as explicit extension paths
 when needed.
 
-> **Requirements:** pi `>= 1.3.0`, Node `>= 22.19.0`, and a Unix host for background jobs. `rtk`, `golangci-lint`, LSP servers, Neovim, Kitty/tmux, `pw-record`, and `whisper-cli` are optional — each only matters when its extension is used.
+> **Requirements:** pi `>= 1.3.0`, Node `>= 22.19.0`, and a Unix host for background jobs. `rtk`, `golangci-lint`, LSP servers, Kitty/tmux, `pw-record`, and `whisper-cli` are optional — each only matters when its extension is used.
 
 ---
 
@@ -97,8 +97,6 @@ when needed.
 | [`btw`](extensions/btw) | `/btw <question>` sends the latest main-session request plus a side question. No tools, no history mutation, 90-second deadline, separate cost status. |
 | [`todo`](extensions/todo) | `todo_write` plus a persistent panel above the editor. Replace-all semantics, session-scoped snapshots, auto-clear only after a user message. |
 | [`question`](extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. Inside the answer editor `Alt+M` dictates straight into the field, so a spoken answer can be mixed with typed text before submitting. |
-| [`walkthrough`](extensions/walkthrough) | `walkthrough` presents a change set as a narrated tour **in the chat**, rendered as its own block type (`pi-core:walkthrough`) rather than a tool shell. The transcript keeps one slide (the first stop); the rest are flipped in the review slider: the model picks the hunks that carry the story and explains why each one exists, the diff itself is read from git. Paired `-`/`+` lines mark only the changed words, whole-file additions get syntax highlighting, and each stop carries old/new line numbers plus `why`/`note`. The chat-side counterpart of `review_tour`. |
-| [`review`](extensions/review) | Review mode inside Pi: `/story` opens a full-size panel over the conversation with the stop's real diff (colours plus word-level marking), its `why`, the discussion thread and an input field — `]t`/`[t` move between stops inside it, typing talks to the current stop, one discussion thread per stop on top of the cached main prefix, and `/review submit` writes a single digest into the conversation. The threads themselves never touch the history, so walking ten stops does not rewrite the context or drop the prompt cache. |
 | [`batch`](extensions/batch) | Up to 8 independent **read-only** calls in one turn: `read`, `grep`, `find`, `ls`, `index`, `lsp`. Per-call and total output caps, partial failures, image passthrough. |
 | [`usage`](extensions/usage) | One local `/usage` panel with five tabs — session, today, week, month, all time — each showing cost, tokens in/out, cached tokens and the cache hit rate, plus a per-model table (`←/→`/`tab` or `1`-`5` switch). The session tab also carries the context bar. |
 | [`notify`](extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
@@ -120,7 +118,7 @@ when needed.
 | Extension | What it does |
 |---|---|
 | [`permission`](extensions/permission) | Optional layered policy: `minimal`, `low`, `medium`, `high`, `yolo`, `bypassed`. Bash is parsed with tree-sitter; allow rules apply per command, not per unsafe prefix. |
-| [`checkpoint`](extensions/checkpoint) | File-level snapshots before `edit`/`write`/`propose_change`; gzip blobs, safety checkpoint before restore, `/checkpoint`, `/rewind`, and a confirmation-gated `checkpoint` tool. |
+| [`checkpoint`](extensions/checkpoint) | File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoint`, `/rewind`, and a confirmation-gated `checkpoint` tool. |
 | [`read-watch`](extensions/read-watch) | Fingerprints every successful read, watches its parent directory, and blocks edits to stale files until they are read again. Project-local paths only. |
 | [`image-preview`](extensions/image-preview) | Inline images in the draft, `Alt+I` gallery, short `🖼1` paste tokens, and Kitty Unicode placeholders inside tmux. |
 | [`voice`](extensions/voice) | `Alt+M` dictation, `Alt+U` mute, insertion into the draft or another UI's field (the `question` dialog borrows it through `lib/dictation`). Local `pw-record` + `whisper-cli`, or explicit Nari streaming via `/voice api nari`. |
@@ -129,7 +127,6 @@ when needed.
 
 | Extension | What it does |
 |---|---|
-| [`nvim`](extensions/nvim) | The Neovim bridge: `/story` mirrors its stops here automatically, live-follow, bidirectional comments, `show`, `selection`, `nvim_context`, and `propose_change` with an accept/reject diff. The tour draws diffs with extmarks only (no `:diffthis`): added lines are highlighted in place, removed lines are put back where they were removed with their old line numbers in the gutter and the code aligned to the buffer text. A chat card for the same step stays three lines — the hunk lives in the editor. Every stop carries an **annotation** above its first changed line: the position and counts on the header line, then the agent's explanation (`review_tour … note=…`), kept on the stop so `]t`/`[t` brings it back. A stop without an explanation says `no explanation yet — ask pi` instead of looking empty, and a whole new file is annotated but not painted green line by line. |
 | [`lsp-pi`](extensions/lsp-pi) | LSP diagnostics hook and on-demand `lsp` tool. One server per project root, idle shutdown, LRU-bounded document cache. |
 | [`golangci-lint`](extensions/golangci-lint) | Runs `golangci-lint run --fix` only for packages containing files the agent actually changed — never the whole module. |
 | [`handoff`](extensions/handoff) | `/handoff` distills the current conversation into a focused prompt for a fresh session, optionally with a mode or model. |
@@ -156,8 +153,6 @@ when needed.
 | `/todos [clear \| collapse \| expand]` | todo | Show or manage the task list. |
 | `/images` | image-preview | Open the image gallery. |
 | `/voice [mute \| cancel \| status \| api \| model \| language]` | voice | Configure and control dictation. |
-| `/story [--base <ref>] [paths] \| submit \| stop \| status]` | walkthrough | The only entry point you need: narrates the change set (3-6 stops with `why`), opens the review panel on the same stops when that turn ends and mirrors them into a connected Neovim as annotations. `/story` again re-opens the panel, `submit` writes one digest, `stop` cancels. No questions from the agent, no second command. Without `--base` the base is resolved like this: uncommitted or untracked work, else the branch point with the default branch, else the last commit (`HEAD~1`). |
-| `/nvim [status \| save [file] \| live on\|off]` | nvim | Inspect the bridge, save a dirty buffer, or toggle live-follow. |
 | `/memory [add \| search \| forget \| clear \| list \| import \| auto \| jev]` | memory | Manage long-term memory. |
 | `/checkpoint [list \| restore \| on \| off]` | checkpoint | Manage code snapshots. |
 | `/rewind` | checkpoint | Restore code and optionally rewind the conversation tree. |
@@ -182,37 +177,16 @@ when needed.
 | `Alt+U` | Mute/unmute the active dictation stream. |
 | `Alt+I` | Open the image gallery; remove draft attachments. |
 | `Ctrl+Shift+T` | Collapse/expand the todo panel. |
-| `]t` / `[t` | Next/previous Neovim tour stop. |
-| `<leader>pc` | Comment on the current Neovim line or selection. |
-| `<leader>pl` | List Neovim comment threads. |
-| `<leader>pr` | Resolve the comment under the cursor. |
-
-> `]t` and `[t` override Neovim’s default tag jumps. The tour restores nothing else; `propose_change` uses extmarks, not `:diffthis`.
 
 ---
 
-## Neovim setup
-
-Add the bridge to your Neovim config:
-
-```lua
-pcall(dofile, "/absolute/path/to/pi-core/nvim/pi-ide.lua")
-```
-
-The bridge publishes a socket lock under `$XDG_RUNTIME_DIR/pi-ide`, `~/.pi/ide`, or `/tmp/pi-ide`. Pi picks the newest live endpoint whose workspace contains the current directory. You can also connect manually:
-
-```sh
-nvim --listen /tmp/nvim.sock
-export PI_NVIM_SOCKET=/tmp/nvim.sock
-```
+## Kitty images in tmux
 
 Inside tmux with Kitty, inline images need:
 
 ```tmux
 set -g allow-passthrough on
 ```
-
-`/story` mirrors its stops into a **connected** Neovim, so `]t`/`[t` and `<leader>pc` work there too; it never opens a window on its own. `PI_NVIM_AUTO_OPEN=0` disables the explicit auto-open requests.
 
 ---
 
@@ -234,10 +208,6 @@ Most extensions work without configuration. The useful knobs:
 | `PI_MEMORY_JEV_THRESHOLD` | memory | Relevance threshold (default `0.8`). |
 | `PI_MEMORY_JEV_TIMEOUT_MS` | memory | Classifier timeout (default `2500`). |
 | `PI_NOTIFY=0` | notify | Disable notifications. |
-| `PI_NVIM_SOCKET` | nvim | Explicit Neovim socket. |
-| `PI_NVIM_AUTO_OPEN=0` | nvim | Disable tmux auto-open. |
-| `PI_NVIM_LIVE=0` | nvim | Disable live-follow after edits. |
-| `PI_IDE_DIR` / `PI_IDE_TOKEN` | nvim | Override lock directory / token. |
 | `PI_PERMISSION_LEVEL` | permission | Headless policy level. |
 | `RTK_DISABLED=1` | rtk | Disable RTK for one command or the process. |
 | `RTK_DISABLE_REWRITE=1` | rtk | Skip rewriting for one command. |
@@ -274,12 +244,10 @@ pi-core/
 │   ├── image-preview/       draft gallery, Kitty placeholders
 │   ├── index/               LSP + tree-sitter + regex skeletons
 │   ├── memory/              Claude-format memory and Jev recall
-│   ├── nvim/                Neovim bridge, tour, comments, diff
 │   ├── permission/          optional AST-backed policy
 │   ├── usage/               local /usage panel
 │   └── ...                  one directory per feature
 ├── licenses/                third-party license texts
-├── nvim/pi-ide.lua          Neovim discovery and bridge server
 ├── scripts/third-party.mjs  offline lock verification
 ├── skills/                  local skill definitions
 ├── test/                    Node test runner suites
@@ -307,7 +275,7 @@ Typecheck the extension set:
 npm run typecheck:agent-features
 ```
 
-The tests use temporary directories, separate process groups, and local HTTP/WebSocket fakes. They do not call real models, microphones, or paid APIs. The suite covers permission and session state, job cleanup, bounded logs, atomic saves, `/btw` cancellation, codemode, cache warming, AST shell parsing, partial output, read-watch, images, voice, todo, question, Neovim tour/discovery, `index`, memory, notify, checkpoints, batch, RTK, walkthrough diff parsing and rendering, the local usage collector, and the vendored-file lock.
+The tests use temporary directories, separate process groups, and local HTTP/WebSocket fakes. They do not call real models, microphones, or paid APIs. The suite covers permission and session state, job cleanup, bounded logs, atomic saves, `/btw` cancellation, codemode, cache warming, AST shell parsing, partial output, read-watch, images, voice, todo, question, `index`, memory, notify, checkpoints, batch, RTK, the local usage collector, and the vendored-file lock.
 
 ---
 
@@ -315,7 +283,7 @@ The tests use temporary directories, separate process groups, and local HTTP/Web
 
 - These extensions run with **your user privileges**. They are not an OS sandbox.
 - Background jobs belong to the pi process. They survive `/reload`, but not quitting pi. Use systemd or tmux for daemons.
-- Checkpoints cover `edit`, `write`, and `propose_change`. Changes made through `bash`, MCP, or another editor are not automatically reversible.
+- Checkpoints cover `edit` and `write`. Changes made through `bash`, MCP, or another editor are not automatically reversible.
 - `read-watch` detects that a file changed, not who changed it. It is not a lock and not a full multi-agent coordination layer.
 - RTK rewriting is best-effort and fail-open. It does not replace the permission layer.
 - `/usage` reports persisted usage only. It does not invent subscription limits, and it does not include unrecorded tool costs.

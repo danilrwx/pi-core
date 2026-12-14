@@ -3,7 +3,7 @@
  *
  * Pi gives an overlay geometry only (width, height, anchor, margin); the frame
  * is the component's own business. Keeping it in one place means the question
- * dialog, the review panel and the image gallery look like the same product.
+ * dialog and the image gallery look like the same product.
  */
 
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";

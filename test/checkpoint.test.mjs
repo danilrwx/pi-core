@@ -81,7 +81,7 @@ test("edit checkpoints are grouped per turn and restore the pre-state", async ()
   });
 });
 
-test("a newly created file is deleted on restore, and rejected propose_change is ignored", async () => {
+test("a newly created file is deleted on restore, and a failed write is ignored", async () => {
   await withCheckpointDir(async () => {
     const dir = await mkdtemp(join(tmpdir(), "pi-checkpoint-new-"));
     const h = harness(); h.ctx.cwd = dir;
@@ -92,10 +92,10 @@ test("a newly created file is deleted on restore, and rejected propose_change is
     await h.handlers.get("tool_result")({ toolCallId: "w1", toolName: "write", isError: false }, h.ctx);
     await h.handlers.get("agent_settled")({}, h.ctx);
     assert.equal(h.entries[0].data.files[0].existed, false);
-    await h.handlers.get("tool_call")({ toolCallId: "p1", toolName: "propose_change", input: { file: join(dir, "other.ts") } }, h.ctx);
-    await h.handlers.get("tool_result")({ toolCallId: "p1", toolName: "propose_change", isError: false, details: { status: "rejected" } }, h.ctx);
+    await h.handlers.get("tool_call")({ toolCallId: "w2", toolName: "write", input: { path: join(dir, "other.ts") } }, h.ctx);
+    await h.handlers.get("tool_result")({ toolCallId: "w2", toolName: "write", isError: true }, h.ctx);
     await h.handlers.get("agent_settled")({}, h.ctx);
-    assert.equal(h.entries.length, 1, "rejected proposal adds no checkpoint");
+    assert.equal(h.entries.length, 1, "failed write adds no checkpoint");
     await h.commands.get("checkpoint").handler("restore 1", h.ctx);
     await assert.rejects(readFile(file, "utf8"), /ENOENT/);
   });

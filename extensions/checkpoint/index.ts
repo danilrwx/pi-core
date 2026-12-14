@@ -108,7 +108,7 @@ export default function checkpoint(pi: ExtensionAPI) {
   pi.on("turn_start", (_event, ctx) => { if (enabled) ensureBuilder(ctx); });
   pi.on("tool_call", async (event, ctx) => {
     if (!enabled) return;
-    if (event.toolName !== "edit" && event.toolName !== "write" && event.toolName !== "propose_change") return;
+    if (event.toolName !== "edit" && event.toolName !== "write") return;
     const input = event.input as { path?: unknown; file?: unknown };
     const raw = typeof input.path === "string" ? input.path : typeof input.file === "string" ? input.file : undefined;
     if (!raw) return;
@@ -124,8 +124,7 @@ export default function checkpoint(pi: ExtensionAPI) {
     const item = pending.get(event.toolCallId);
     if (!item) return;
     pending.delete(event.toolCallId);
-    const accepted = event.toolName !== "propose_change" || (event.details as { status?: string } | undefined)?.status === "accepted";
-    if (event.isError || !accepted) return;
+    if (event.isError) return;
     if (item.builder.files.has(item.file.path)) return;
     try {
       if (item.file.existed && item.file.before && item.bytes) await commitBlob(item.file.before, item.bytes);
@@ -171,7 +170,7 @@ export default function checkpoint(pi: ExtensionAPI) {
     promptGuidelines: [
       "When the user asks to undo recent file edits, call checkpoint action=list first and offer the relevant checkpoint.",
       "Restore only after an explicit user request; the confirmation dialog is mandatory. Do not try to bypass it.",
-      "Checkpoints cover edit/write/propose_change only; changes made through bash or other tools are not restored.",
+      "Checkpoints cover edit/write only; changes made through bash or other tools are not restored.",
     ],
     parameters: Type.Object({
       action: Type.Union([Type.Literal("list"), Type.Literal("restore")]),
