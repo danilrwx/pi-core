@@ -8,9 +8,12 @@ import { jiti } from "./host.mjs";
 const { loadLock, verifyLock } = await jiti.import("../scripts/third-party.mjs");
 
 test("third-party lock hashes every vendored file", async () => {
-  const result = await verifyLock(await loadLock());
+  const lock = await loadLock();
+  const result = await verifyLock(lock);
   assert.deepEqual(result.errors, []);
-  assert.ok(result.sources >= 8);
+  assert.deepEqual(lock.sources.map(source => source.id).sort(), [
+    "ai-pi", "pi-background-job", "pi-btw-cached", "tree-sitter-bash", "tree-sitter-wasms",
+  ]);
   assert.ok(result.files >= 30);
 });
 

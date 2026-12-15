@@ -3,7 +3,7 @@ import test from "node:test";
 import { jiti } from "./host.mjs";
 
 const { default: permission, handleBashToolCall, handleWriteToolCall } = await jiti.import("../extensions/permission/index.ts");
-const { classifyShellCommand, isYoloDangerous } = await jiti.import("../extensions/permission/shell-ast.ts");
+const { classifyShellCommand, isYoloDangerous } = await jiti.import("../extensions/lib/shell-ast.ts");
 
 test("YOLO auto-approves routine commands but still blocks catastrophic policy hits", async () => {
   const state = { currentLevel: "yolo", permissionMode: "block" };

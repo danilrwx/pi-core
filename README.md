@@ -4,7 +4,7 @@
 
 **A personal extension suite for [pi](https://github.com/earendil-works/pi) — built for long sessions, small context, and a terminal that stays out of the way.**
 
-![pi](https://img.shields.io/badge/pi-%E2%89%A5%201.3.0-6f42c1)
+![pi](https://img.shields.io/badge/pi-%E2%89%A5%201.10.0-6f42c1)
 ![tests](https://img.shields.io/badge/tests-226%20passing-brightgreen)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)
 ![platform](https://img.shields.io/badge/platform-Unix-lightgrey)
@@ -37,7 +37,7 @@ pi install git:github.com/danilrwx/pi-core.git
 
 Then reload with `/reload`. That is the whole install: the package manifest
 declares the recommended extensions, and pi installs the git checkout and its
-npm dependencies together.
+npm dependencies together. No other Pi extension package is required. The host supplies the Pi SDK and TypeBox. The optional Flant provider is a separate package.
 
 To pin an exact revision, append a commit or tag:
 
@@ -67,11 +67,9 @@ To expose only the local `session-query` skill (instead of every skill under
 }
 ```
 
-Optional extensions such as `permission`, `context`, and `interactive-shell` are
-intentionally not in the default manifest; add them as explicit extension paths
-when needed.
+The default manifest loads 14 extensions. Add `permission` separately if needed.
 
-> **Requirements:** pi `>= 1.3.0`, Node `>= 22.19.0`, and a Unix host for background jobs. `rtk`, `golangci-lint`, LSP servers, Kitty/tmux, `pw-record`, and `whisper-cli` are optional — each only matters when its extension is used.
+> **Requirements:** pi `>= 1.10.0`, Node `>= 22.19.0`, and a Unix host for background jobs. `golangci-lint` and LSP servers are optional — each only matters when its extension is used.
 
 ---
 
@@ -79,7 +77,7 @@ when needed.
 
 | Rule | What it means in practice |
 |---|---|
-| **Context is expensive** | `index`, `batch`, `bash-head-tail`, partial output, and RTK all exist to keep raw bytes out of the next request. |
+| **Context is expensive** | `index` and `output` exist to keep raw bytes out of the next request. |
 | **State is explicit** | Todos, checkpoints, read fingerprints, cache warming, and memory live in custom session entries or bounded files — not in hidden process state. |
 | **Safety is layered** | The permission extension and the AST shell parser are a policy layer, not an OS sandbox. Checkpoints are not a git replacement. |
 | **The terminal is the UI** | No browser dashboard, no background daemon, no auto-downloaded binaries. If it needs a server, it is a service you start yourself. |
@@ -96,21 +94,17 @@ when needed.
 | [`background-jobs`](extensions/background-jobs) | `background_job`, `monitor`, and `watch_path`. Slow builds and tests move off the current turn; completion arrives as a message, without polling. Unix process groups, private 8 MiB logs, 30-day retention. |
 | [`btw`](extensions/btw) | `/btw <question>` sends the latest main-session request plus a side question. No tools, no history mutation, 90-second deadline, separate cost status. |
 | [`todo`](extensions/todo) | `todo_write` plus a persistent panel above the editor. Replace-all semantics, session-scoped snapshots, auto-clear only after a user message. |
-| [`question`](extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. Inside the answer editor `Alt+M` dictates straight into the field, so a spoken answer can be mixed with typed text before submitting. |
-| [`batch`](extensions/batch) | Up to 8 independent **read-only** calls in one turn: `read`, `grep`, `find`, `ls`, `index`, `lsp`. Per-call and total output caps, partial failures, image passthrough. |
-| [`usage`](extensions/usage) | One local `/usage` panel with five tabs — session, today, week, month, all time — each showing cost, tokens in/out, cached tokens and the cache hit rate, plus a per-model table (`←/→`/`tab` or `1`-`5` switch). The session tab also carries the context bar. |
+| [`question`](extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. |
+| [`usage`](extensions/usage) | `/usage`: session, today, week, month, all time and classifiers (keys 1–6), plus model prices. `/context` inspects tools and skills, `/cache` shows recent hits, `/warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
 
 ### Context economy
 
 | Extension | What it does |
 |---|---|
-| [`index`](extensions/index) | File skeleton with imports, declarations, methods, and line ranges. Tree-sitter first for C, C++, C#, Go, Rust, TS/JS/TSX, Python, Java, Kotlin, Ruby, PHP, Lua, Scala, Swift, Dart, Zig, Elixir, plus JSON/TOML keys, HTML/Vue elements, and CSS rules; then a template-aware indentation extractor for every `.yaml`/`.yml`/`.tpl` (Helm actions, list-item keys and block scalars all handled) and Markdown headings; then LSP `documentSymbols`. |
-| [`bash-head-tail`](extensions/bash-head-tail) | When bash output is truncated to a tail, reads the beginning of the full log (80 lines / 12 KiB) and puts it before the tail. |
-| [`partial-output`](extensions/partial-output) | Labels aborted/timed-out bash and codemode output as partial, preserving the streamed text and exit code 130/124. |
-| [`rtk`](extensions/rtk) | Rewrites safe `bash` commands through `rtk rewrite`: `git`, `cargo`, `rg`, `find`, `kubectl`, `docker`, and friends. Fail-open; skips compound commands, inline scripts, and unsafe `find` predicates. |
-| [`cache-guard`](extensions/cache-guard) | `/cache` shows the last 10 turns: prompt size, cache hit, cost, output. Flags a cold turn when prompt ≥ 4k, hit < 50%, and hit dropped ≥ 35%. |
-| [`cache-warming`](extensions/cache-warming) | Bounded idle cache warming: ≤ 30 minutes idle, ≤ $0.05 per idle window, only when expected savings ≥ $0.005. |
+| [`code-intelligence`](extensions/code-intelligence) | `lsp` tool and automatic diagnostics. `index` returns a file skeleton with imports, declarations, methods, and line ranges. Tree-sitter first for C, C++, C#, Go, Rust, TS/JS/TSX, Python, Java, Kotlin, Ruby, PHP, Lua, Scala, Swift, Dart, Zig, Elixir, plus JSON/TOML keys, HTML/Vue elements, and CSS rules; then a template-aware indentation extractor for every `.yaml`/`.yml`/`.tpl` (Helm actions, list-item keys and block scalars all handled) and Markdown headings; then LSP `documentSymbols`. |
+| [`output`](extensions/output) | When bash output is truncated to a tail, reads the beginning of the full log (80 lines / 12 KiB) and puts it before the tail. Labels aborted/timed-out bash and codemode output as partial, preserving the streamed text and exit code 130/124. |
+| [`classifier`](extensions/classifier) | Select providers, preview per-feature decisions and compare models. |
 | [`memory`](extensions/memory) | Claude-compatible Markdown memory with `MEMORY.md` index, project/global scopes, Claude import, secret-aware auto-memory, and optional Jev classifier recall. |
 
 ### Safety, recovery, and observation
@@ -118,27 +112,15 @@ when needed.
 | Extension | What it does |
 |---|---|
 | [`permission`](extensions/permission) | Optional layered policy: `minimal`, `low`, `medium`, `high`, `yolo`, `bypassed`. Bash is parsed with tree-sitter; allow rules apply per command, not per unsafe prefix. |
-| [`checkpoint`](extensions/checkpoint) | File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoint`, `/rewind`, and a confirmation-gated `checkpoint` tool. |
-| [`read-watch`](extensions/read-watch) | Fingerprints every successful read, watches its parent directory, and blocks edits to stale files until they are read again. Project-local paths only. |
-| [`image-preview`](extensions/image-preview) | Inline images in the draft, `Alt+I` gallery, short `🖼1` paste tokens, and Kitty Unicode placeholders inside tmux. |
-| [`voice`](extensions/voice) | `Alt+M` dictation, `Alt+U` mute, insertion into the draft or another UI's field (the `question` dialog borrows it through `lib/dictation`). Local `pw-record` + `whisper-cli`, or explicit Nari streaming via `/voice api nari`. |
+| [`workspace`](extensions/workspace) | Checks read fingerprints before edits. File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoint`, `/rewind`, and a confirmation-gated `checkpoint` tool. |
 
 ### Editor and code intelligence
 
 | Extension | What it does |
 |---|---|
-| [`lsp-pi`](extensions/lsp-pi) | LSP diagnostics hook and on-demand `lsp` tool. One server per project root, idle shutdown, LRU-bounded document cache. |
-| [`golangci-lint`](extensions/golangci-lint) | Runs `golangci-lint run --fix` only for packages containing files the agent actually changed — never the whole module. |
-| [`handoff`](extensions/handoff) | `/handoff` distills the current conversation into a focused prompt for a fresh session, optionally with a mode or model. |
-| [`session-query`](extensions/session-query) | `session_query` asks a model about a previous pi session file. Pairs with `handoff`’s parent-session prompt. |
-
-### Optional / legacy
-
-| Extension | Status |
-|---|---|
-| [`context`](extensions/context) | `/context` overview: loaded context, tools, skills, session usage. Optional; not in the recommended settings list. |
-| [`interactive-shell`](extensions/interactive-shell) | Runs `!vim`, `!git rebase -i`, and similar commands with full terminal access. Optional; load explicitly when needed. |
-| [`model-price`](extensions/model-price) | Price-per-1M status. Legacy; intentionally not loaded by default. |
+| [`golangci-lint`](extensions/golangci-lint) | Runs `golangci-lint run --fix=false` only for packages containing files the agent actually changed — never the whole module. |
+| [`sessions`](extensions/sessions) | `/handoff` distills the current conversation into a focused prompt for a fresh session, optionally with a mode or model. `session_query` asks a model about a previous session file. |
+| [`orchestrator`](extensions/orchestrator) | Set `MANAGED_FLOW` to the absolute path of [flow/controller.ts](flow/README.md) to enable `orchestrate`. Use `/flow-preset` for new plans in this session. `/flow-preset gpt` requires a ChatGPT subscription, not an API key. Explicit plan settings take priority. |
 
 ---
 
@@ -151,67 +133,88 @@ when needed.
 | `/jobs` | background-jobs | List jobs and file watches; choose one to stop. |
 | `/btw [cancel]` | btw | Ask a side question, or cancel the active one. |
 | `/todos [clear \| collapse \| expand]` | todo | Show or manage the task list. |
-| `/images` | image-preview | Open the image gallery. |
-| `/voice [mute \| cancel \| status \| api \| model \| language]` | voice | Configure and control dictation. |
-| `/memory [add \| search \| forget \| clear \| list \| import \| auto \| jev]` | memory | Manage long-term memory. |
-| `/checkpoint [list \| restore \| on \| off]` | checkpoint | Manage code snapshots. |
-| `/rewind` | checkpoint | Restore code and optionally rewind the conversation tree. |
-| `/cache [clear]` | cache-guard | Prompt-cache history for this session. |
-| `/warming [status \| on \| off]` | cache-warming | Cache-warming policy and budget. |
+| `/classifier feature NAME auto \| shadow \| on \| off [ORDER]` | classifier | Override one feature, optionally pinning its providers. |
+| `/classifier [status \| auto \| local \| provider/model,...]` | classifier | Select a classifier and save the order for future sessions. |
+| `/memory [add \| search \| forget \| clear \| list \| import \| auto \| review \| jev]` | memory | Manage long-term memory. |
+| `/checkpoint [list \| restore \| on \| off]` | workspace | Manage code snapshots. |
+| `/rewind` | workspace | Restore code and optionally rewind the conversation tree. |
+| `/output-filter [auto \| shadow \| on \| off]` | output | Review or apply classifier suggestions for repetitive shell output. |
+| `/cache [clear]` | usage | Prompt-cache history for this session. |
+| `/warming [status \| on \| off]` | usage | Cache-warming policy and budget. |
 | `/usage` | usage | Local usage panel. |
-| `/read-watch [on \| off]` | read-watch | Enable or disable stale-read protection. |
+| `/read-watch [on \| off]` | workspace | Enable or disable stale-read protection. |
 | `/notify [on \| off \| status]` | notify | Terminal notifications. |
-| `/rtk [on \| off \| status]` | rtk | RTK rewriting for this session. |
 | `/golangci-lint [status \| enable \| disable] [project \| global]` | golangci-lint | Manage the lint hook. |
 | `/permission [level \| config]` | permission | Optional policy level. |
 | `/permission-mode [ask \| block]` | permission | Prompt or block when policy requires approval. |
-| `/handoff [-mode <name>] [-model <provider/id>] <goal>` | handoff | Start a focused follow-up session. |
-| `/lsp` | lsp-pi | LSP status and hook mode. |
-| `/context` | context | Optional context overview. |
+| `/handoff [-mode <name>] [-model <provider/id>] <goal>` | sessions | Start a focused follow-up session. |
+| `/lsp` | code-intelligence | LSP status and hook mode. |
+| `/context` | usage | Context overview. |
 
 ### Shortcuts
 
 | Key | Action |
 |---|---|
-| `Alt+M` | Start/stop dictation: into the draft, or into the answer field of an open `question` dialog. |
-| `Alt+U` | Mute/unmute the active dictation stream. |
-| `Alt+I` | Open the image gallery; remove draft attachments. |
 | `Ctrl+Shift+T` | Collapse/expand the todo panel. |
-
----
-
-## Kitty images in tmux
-
-Inside tmux with Kitty, inline images need:
-
-```tmux
-set -g allow-passthrough on
-```
 
 ---
 
 ## Configuration
 
+Use `/classifier` to select a registered classifier, `/classifier status` to inspect the active order, or `/classifier auto` to try installed Julia first, then registered Jev models from OpenRouter and Flant. Missing models or credentials are skipped. A negative or uncertain local answer is not retried in the cloud. The command writes `~/.pi/agent/classifier.json` atomically. Credentials stay in Pi. Example:
+
+```json
+{"order":["openrouter","flant"],"memory":false,"threshold":0.8,"timeoutMs":2500}
+```
+
+Use `/classifier local` for CPU-only classification without a login, server setup or cloud fallback. On Linux ARM64 and x64, Pi asks before downloading the pinned llama.cpp runtime and Julia-1 Q8_0 (about 190 MB, SHA-256 verified; requires curl and tar). The first request starts a private worker on a Unix socket. It stops after 60 idle seconds, when switching away, or on session shutdown. This does not enable memory recall or change the chat model.
+
+The minimal configuration is `{"order":["local"]}`. Optional overrides in `local` replace only the supplied fields:
+
+```json
+{"order":["local"],"local":{"threads":2,"idleTimeout":30}}
+```
+
+Defaults: `model` = `Julia-1-Q8_0`, `threads` = available CPU count minus one (minimum 1, maximum 4), `context` = 1024 tokens, `idleTimeout` = 60 seconds. To use another compatible System One GGUF, put it in `~/.local/opt/pi/julia-1/models/` alongside the default weights and set `local.model` to its file name. For an independently managed llama.cpp router use `/classifier llama.cpp/ID`.
+
+If a model or its credentials are missing, the next configured provider is eligible. Only HTTP 402 permits switching after a request. Malformed settings never activate a cloud fallback. Cloud calls can incur charges, including in shadow mode.
+
+The default is `auto`: the first valid decision for each feature and policy in the Pi process is previewed, not applied. Subsequent qualifying decisions apply without a manual switch. Errors never count as a preview. Explicit `off`, `shadow` and `on` settings still take precedence. Use `/classifier status` to inspect routing. To keep suggestions in preview only:
+
+```text
+/classifier feature memory shadow local
+/classifier feature background shadow
+/classifier feature sessions shadow local
+/classifier feature skills shadow local
+/output-filter shadow
+```
+
+After a successful shadow decision in this process, review the result and use e.g. `/classifier feature memory on`. Use `/classifier feature memory auto` to restore automatic operation or `off` to disable. The commands persist settings; each entry under `features` accepts a mode or overrides like `{"mode":"shadow","order":["local"],"threshold":0.9,"timeoutMs":2500}`. Legacy `memory` and `outputFilter` remain readable. An absent orchestrator policy keeps the plan's existing opt-in. A feature policy cannot grant plan permissions. Child thinking effort follows complexity and model support unless the plan specifies `effort`; the parent stays unchanged.
+
+- New memory, sessions and skills policies default to local. To allow Jev fallback for these three features, explicitly set `"privateFallback":["openrouter","flant"]`. Only matching bare provider names from `order` are eligible after local; explicit per-feature orders override this list. An explicit provider order can send queries and note summaries, short session excerpts or skill descriptions to that provider. Only select a provider authorized for these data. The session-only `/memory jev shadow` shortcut uses the configured memory route; check it first.
+- Memory ranks all notes locally, evaluates up to 12 summaries and injects at most five notes within 4,000 characters. `/memory review [query]` suggests maintenance without editing notes.
+- Session retrieval ranks blocks with neighbors. In shadow or on failure the answering model still receives the approved branch. In active mode it can request expansion if excerpts are insufficient. The classifier never receives the whole branch.
+- Skills are optional hints, not automatic loads. Explicit names bypass suggestions. Background filtering sees only counts for routine monitor updates. Completion, failures, explicit watches and unknown events bypass filtering.
+- `/usage` → 6 shows classifier calls, errors, applied decisions, latency, characters saved and avoided wakeups for this process. Missing provider costs are unknown, not zero. `/classifier compare local,flant` tests 48 fixed synthetic cases per target (24 English and 24 Russian, balanced yes/no; includes the original six). It reports false positives and false negatives at 0.5 and 0.8 on answered cases, with confirmation before external calls. It does not sample private history or change routing. `/classifier validate local,flant` checks 24 separate examples. It additionally compares a three-pass experimental score on managed Julia only; it never applies this score to live requests. Both suites test boolean decisions, not end-to-end agent behavior.
+
+The output filter defaults to `auto`. Use `/output-filter shadow` for manual review and `/output-filter on` after a successful preview. The classifier gets counts, not commands or log text. Automatic LSP reports can group repeated messages while retaining every position. Explicit LSP calls are unchanged.
+
+Only successful, complete, top-level bash results with at least 512 characters of potential savings qualify. The filter can collapse consecutive identical lines and increasing percentage updates. For simple test, build and install commands it also recognizes passing Go, Node and Rust test lines, Cargo and CMake build steps, successful npm, Go and Cargo downloads, npm timings and selected Cargo fingerprint traces. Additional candidates include git status, repeated lint findings, healthy kubectl/Helm output and successful CI steps. Generated diff lines qualify only with an explicit trailing `# overview` on `git diff`. Use `/output-original <id>` for the last 12 shortened bash results in this session (memory only, 30 minutes). Other diagnostics stay visible. A single classifier request asks separately about each detected category. Each approved run keeps its first and last lines and an omission count. Low-confidence categories stay intact. A failed or incomplete response preserves the entire result. It never rewrites commands. Use codemode for exact programmatic output.
+
 Most extensions work without configuration. The useful knobs:
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `PI_CACHE_WARM_POLICY=0` | cache-warming | Disable idle warming entirely. |
-| `PI_CACHE_WARM_IDLE_MINUTES` | cache-warming | Idle window in minutes (default `30`, floor `1`). |
-| `PI_CACHE_WARM_IDLE_BUDGET` | cache-warming | Maximum spend per idle window (default `0.05`). |
-| `PI_CACHE_WARM_MIN_SAVINGS` | cache-warming | Minimum expected saving (default `0.005`). |
-| `PI_CHECKPOINT=0` | checkpoint | Disable checkpoint capture. |
-| `PI_CHECKPOINT_DIR` | checkpoint | Override the blob directory. |
+| `PI_CACHE_WARM_POLICY=0` | usage | Disable idle warming entirely. |
+| `PI_CACHE_WARM_IDLE_MINUTES` | usage | Idle window in minutes (default `30`, floor `1`). |
+| `PI_CACHE_WARM_IDLE_BUDGET` | usage | Maximum spend per idle window (default `0.05`). |
+| `PI_CACHE_WARM_MIN_SAVINGS` | usage | Minimum expected saving (default `0.005`). |
+| `PI_CHECKPOINT=0` | workspace | Disable checkpoint capture. |
+| `PI_CHECKPOINT_DIR` | workspace | Override the blob directory. |
 | `PI_MEMORY_DIR` | memory | Override the memory root. |
 | `PI_MEMORY_AUTO=0` | memory | Disable auto-memory. |
-| `PI_MEMORY_JEV=0` | memory | Disable Jev recall. |
-| `PI_MEMORY_JEV_THRESHOLD` | memory | Relevance threshold (default `0.8`). |
-| `PI_MEMORY_JEV_TIMEOUT_MS` | memory | Classifier timeout (default `2500`). |
 | `PI_NOTIFY=0` | notify | Disable notifications. |
 | `PI_PERMISSION_LEVEL` | permission | Headless policy level. |
-| `RTK_DISABLED=1` | rtk | Disable RTK for one command or the process. |
-| `RTK_DISABLE_REWRITE=1` | rtk | Skip rewriting for one command. |
-| `NARI_API_KEY` | voice | Nari API key when using `/voice api nari`. |
 
 ### Cache warming model override
 
@@ -239,10 +242,8 @@ Most extensions work without configuration. The useful knobs:
 pi-core/
 ├── extensions/
 │   ├── background-jobs/     jobs, monitors, path watches
-│   ├── batch/               parallel read-only calls
-│   ├── checkpoint/          file snapshots and rewind
-│   ├── image-preview/       draft gallery, Kitty placeholders
-│   ├── index/               LSP + tree-sitter + regex skeletons
+│   ├── workspace/           stale-read checks, snapshots and rewind
+│   ├── code-intelligence/   LSP + tree-sitter + regex skeletons
 │   ├── memory/              Claude-format memory and Jev recall
 │   ├── permission/          optional AST-backed policy
 │   ├── usage/               local /usage panel
@@ -265,7 +266,7 @@ Run the full suite against an installed pi SDK, without installing a second copy
 
 ```sh
 PI_OFFLINE=1 \
-PI_TEST_NODE_MODULES="$HOME/.pi/agent/install/releases/1.3.0/node_modules" \
+PI_TEST_NODE_MODULES="$HOME/.pi/agent/install/releases/1.10.0/node_modules" \
 npm run test:agent-features
 ```
 
@@ -275,7 +276,7 @@ Typecheck the extension set:
 npm run typecheck:agent-features
 ```
 
-The tests use temporary directories, separate process groups, and local HTTP/WebSocket fakes. They do not call real models, microphones, or paid APIs. The suite covers permission and session state, job cleanup, bounded logs, atomic saves, `/btw` cancellation, codemode, cache warming, AST shell parsing, partial output, read-watch, images, voice, todo, question, `index`, memory, notify, checkpoints, batch, RTK, the local usage collector, and the vendored-file lock.
+The tests use temporary directories, separate process groups, and local HTTP fakes. They do not call real models or paid APIs. The suite covers permission and session state, job cleanup, bounded logs, atomic saves, `/btw` cancellation, codemode, cache warming, AST shell parsing, partial output, read-watch, todo, question, `index`, memory, notify, checkpoints, the local usage collector, and the vendored-file lock.
 
 ---
 
@@ -285,10 +286,8 @@ The tests use temporary directories, separate process groups, and local HTTP/Web
 - Background jobs belong to the pi process. They survive `/reload`, but not quitting pi. Use systemd or tmux for daemons.
 - Checkpoints cover `edit` and `write`. Changes made through `bash`, MCP, or another editor are not automatically reversible.
 - `read-watch` detects that a file changed, not who changed it. It is not a lock and not a full multi-agent coordination layer.
-- RTK rewriting is best-effort and fail-open. It does not replace the permission layer.
-- `/usage` reports persisted usage only. It does not invent subscription limits, and it does not include unrecorded tool costs.
+- `/usage` uses persisted chat usage and process-local classifier counters. It does not invent subscription limits, and it does not include unrecorded tool costs.
 - Memory recall with Jev sends memory summaries and the current query to the selected provider. Do not store secrets in memory.
-- Voice never starts the microphone automatically. Nari mode is opt-in and sends audio off the machine.
 
 ---
 
@@ -298,7 +297,6 @@ The tests use temporary directories, separate process groups, and local HTTP/Web
 - Plan mode with a read-only exploration phase.
 - Checkpoints for changes made through `bash` and MCP.
 - Multi-agent coordination and file-conflict notifications.
-- Hold-to-talk dictation and richer push-to-talk workflows.
 
 ---
 

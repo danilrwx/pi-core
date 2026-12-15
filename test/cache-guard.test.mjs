@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 
-const { formatCacheReport, pct, formatTokens } = await jiti.import("../extensions/cache-guard/index.ts");
+const { formatCacheReport, pct, formatTokens } = await jiti.import("../extensions/usage/cache.ts");
 
 test("cache report formats hit history and cold turns", () => {
   const turns = [

@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 import { createQuestionForm } from "./form.js";
 import { buildContent, normalizeQuestions, type Question, type QuestionResult } from "./normalize.js";
 import { emitNeedsInput } from "../lib/needs-input.js";

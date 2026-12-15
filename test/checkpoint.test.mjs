@@ -5,8 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 
-const store = await jiti.import("../extensions/checkpoint/store.ts");
-const plugin = await jiti.import("../extensions/checkpoint/index.ts");
+const store = await jiti.import("../extensions/workspace/store.ts");
+const plugin = await jiti.import("../extensions/workspace/checkpoint.ts");
 
 async function withCheckpointDir(fn) {
   const dir = await mkdtemp(join(tmpdir(), "pi-checkpoint-"));

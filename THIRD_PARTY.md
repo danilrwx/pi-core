@@ -8,11 +8,8 @@ carry notices. Keep this record, license files and regression tests when editing
 |---|---|---|---|
 | [GhabiX/pi-background-job](https://github.com/GhabiX/pi-background-job) | `08389a029beb721429db80bf2f58b44396aebc11` | `extensions/background-jobs/{core,events,index}.ts`, `test/background-job*.test.mjs` | Copyright 2026 GhabiX, [Apache-2.0](licenses/Apache-2.0-GhabiX.txt) |
 | [GhabiX/pi-btw-cached](https://github.com/GhabiX/pi-btw-cached) | `c7d9867b6d2f5efe69de69264f04b9cdfae0b55a` | `extensions/btw/index.ts`, `test/btw-host.test.mjs` | Copyright 2026 GhabiX, [Apache-2.0](licenses/Apache-2.0-GhabiX.txt) |
-| [1jehuang/jcode](https://github.com/1jehuang/jcode) | `2df610a7d821515a843996621cb890673b139e30` | `extensions/image-preview/kitty.ts` (diacritic table and tmux/Kitty envelope adapted) | Copyright 2025 Jeremy Huang, [MIT](licenses/MIT-jcode.txt) |
-| [@bacnh85/pi-rtk](https://github.com/bacnh85/pi-extensions/tree/main/pi-rtk) | `90930b50f5fc0a4491a748ee1692db40f7ec358a` | `extensions/rtk/rewrite.ts` (safe-rewrite and find-predicate checks adapted) | [MIT](licenses/MIT-pi-rtk.txt), copyright bacnh85 |
-| [pi-rtk-rewrite](https://github.com/viartemev/pi-rtk-rewrite) | `59c891163b6ea70c97da8b21024c79a6df690f89` | `extensions/rtk/index.ts` (tool_call rewrite flow informed) | [MIT](licenses/MIT-pi-rtk.txt), copyright viartemev |
 | [tree-sitter-wasms](https://github.com/Gregoor/tree-sitter-wasms) | `3e88dc9e36b4e8bf752ce53bea61e4b67282a2bb` | `vendor/tree-sitter-languages/*.wasm` (prebuilt language grammars) | Package Unlicense; grammar licenses in `vendor/tree-sitter-languages/LICENSE-*.txt` |
-| [deckhouse/virtualization/ai/pi](https://fox.flant.com/deckhouse/virtualization/ai/pi) | `7a66ceb37693d0d971a635b4484d65aca43d5b49` | `extensions/{golangci-lint,handoff,lsp-pi,session-query}`, `skills/session-query/SKILL.md` | Internal source copy; no standalone license file |
+| [deckhouse/virtualization/ai/pi](https://fox.flant.com/deckhouse/virtualization/ai/pi) | `7a66ceb37693d0d971a635b4484d65aca43d5b49` | `extensions/{golangci-lint,code-intelligence,sessions}`, `skills/session-query/SKILL.md` | Internal source copy; no standalone license file |
 
 Local changes:
 
@@ -88,10 +85,6 @@ Each grammar is MIT and has its own `vendor/tree-sitter-languages/LICENSE-tree-s
 
 The licenses are kept next to the WASM files. No grammar build scripts were run.
 
-The `batch` tool is written locally. Maki `batch` (MIT) informed the
-read-only grouping, per-child output caps and partial-failure reporting; no Lua
-or other upstream code was copied.
-
 The `todo` tool and panel are written locally; Maki `todo_write` (MIT) and
 `@juicesharp/rpiv-todo` (MIT) informed the behaviour, but no code is copied.
 
@@ -99,14 +92,6 @@ The `question` tool is adapted from Pi's official `questionnaire.ts` example
 (Pi is MIT); it was rewritten for Maki-style multi-select, free-text answers and
 dismissal, with no rpiv/third-party code copied.
 
-Partial-output labeling, read tracking, image preview UI and local voice integration
-are written locally. Kitty Unicode placeholders in `extensions/image-preview/kitty.ts`
-adapt jcode's table and DCS passthrough envelope (MIT); the surrounding pi-tui
-component and image selection are ours. No audio models or STT executables are included/downloaded.
-The Nari realtime WebSocket protocol was implemented from jcode's `nari.rs` as a
-protocol reference (jcode is MIT); no jcode code is copied. `ws` is a runtime
-dependency (MIT), not a vendored source copy.
+Partial-output labeling and read tracking are written locally.
 
-No code from pi-event-monitor or whisper-dictation is vendored here. Their APIs
-and implementation limitations informed the review, but the path watcher was
-written locally. No automatic upstream updater is included.
+The path watcher was written locally. No code from pi-event-monitor is vendored here. No automatic upstream updater is included.

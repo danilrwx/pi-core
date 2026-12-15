@@ -5,6 +5,7 @@ import { delimiter, join, resolve } from "node:path";
 import { isInside } from "../lib/path-safety.js";
 import { authorizeShell } from "../lib/shell-permission.js";
 import { startPathWatch, type PathWatch } from "./watch-path.ts";
+import { explicitWatch, monitorWakeups } from "./wakeups.ts";
 import { MAX_LOG_BYTES } from "./private-log.ts";
 import {
   getAgentDir,
@@ -64,6 +65,7 @@ const BACKGROUND_JOB_GUIDELINES = [
 
 const MONITOR_GUIDELINES = [
   `monitor runs a command whose stdout lines are events: lines that arrive within ${EVENT_WINDOW_MS} ms form one message, which starts a turn if you are idle. The watch ends when the command exits, after timeout_ms, or when it sends more than ${FLOOD_MAX_EVENTS} messages in a minute.`,
+  "When routine wakeup filtering is enabled, heartbeats and progress may stay in the log. Set notify_all for explicit requests to receive each update.",
   "Use monitor for one message per occurrence (each error line, each CI step). For a single notice when something finishes, use background_job action=start instead.",
   "Filter to the lines you would act on, and include failure signatures as well as success, for example `tail -f app.log | grep --line-buffered -E 'ready|ERROR|Traceback'`. Silence is not success.",
   "Every pipe stage must flush per line (grep --line-buffered, awk fflush()). Only stdout is an event; stderr goes to the log, so merge it with 2>&1 when the command's own errors matter.",
@@ -79,10 +81,19 @@ type MessageDetails = { name: string; kind: "exit" | "event" | "end" | "error"; 
  * `reason`: this extension is stopping it, and why; the first accepted reason, kept here as well as
  * in the record, which a failed write can leave without it.
  */
-type Live = { job: Job; events: number; exited: boolean; reason?: EndReason; deadline?: NodeJS.Timeout };
+type Live = {
+  job: Job;
+  events: number;
+  progress?: number;
+  shadow?: string;
+  wakeups?: ReturnType<typeof monitorWakeups>;
+  exited: boolean;
+  reason?: EndReason;
+  deadline?: NodeJS.Timeout;
+};
 type Pending = { sessionId?: string; content: string; details: MessageDetails };
 /** `live` is keyed by leader pid: a name can be reused while the previous job of that name is still draining. */
-type Runtime = { api?: ExtensionAPI; ui?: ExtensionUIContext; sessionId?: string; live: Map<number, Live>; pending: Pending[]; watchers: Map<string, PathWatch> };
+type Runtime = { ctx?: ExtensionContext; api?: ExtensionAPI; ui?: ExtensionUIContext; sessionId?: string; live: Map<number, Live>; pending: Pending[]; watchers: Map<string, PathWatch> };
 
 // One runtime per Pi process. /reload and session replacement load this extension again and make
 // the previous `pi` stale, so exit handlers deliver through the instance that is current then.
@@ -140,7 +151,7 @@ function spawnWithEnd() {
       ...opts,
       shell: config.shell,
       shellArgs: config.args,
-      commandTransport: config.commandTransport ?? "argv",
+      commandTransport: config.commandTransport === "stdin" ? "stdin" : "argv",
       env: getBackgroundShellEnv(),
     });
     // A monitor's stdout goes to its log and, buffered until track() reads it, to the event batcher.
@@ -148,7 +159,7 @@ function spawnWithEnd() {
     if (opts.stdout === "pipe" && spawned.handle.stdout) stdout = captureStdout(spawned.handle.stdout, opts.logPath);
     return spawned;
   };
-  return { spawnCommand, onEnd, track: (job: Job, timeoutMs?: number) => track(job, ended, stdout, timeoutMs, logError) };
+  return { spawnCommand, onEnd, track: (job: Job, timeoutMs?: number, notifyAll = false) => track(job, ended, stdout, timeoutMs, logError, notifyAll) };
 }
 
 /** Send a message to the session that started the job; a job of another session keeps its result in the record. */
@@ -172,6 +183,7 @@ function send(api: ExtensionAPI, message: Pending): boolean {
     return true;
   } catch {
     runtime.api = undefined;
+    runtime.ctx = undefined;
     runtime.ui = undefined;
     return false;
   }
@@ -183,9 +195,12 @@ function showStatus(): void {
   const mine = [...runtime.live.values()].filter((live) => live.job.sessionId === runtime.sessionId);
   const monitors = mine.filter((live) => live.job.watch === "lines").length;
   const jobs = mine.length - monitors;
+  const progress = mine.reduce((n, live) => n + (live.progress ?? 0), 0);
   const watchers = [...runtime.watchers.values()].filter((watch) => watch.sessionId === runtime.sessionId).length;
   const parts = [
     ...(watchers > 0 ? [`${watchers} file watch${watchers === 1 ? "" : "es"}`] : []),
+    ...(progress > 0 ? [`${progress} routine update${progress === 1 ? "" : "s"}`] : []),
+    ...mine.filter(live => live.shadow).map(live => `Jev shadow: ${live.job.name} → ${live.shadow}`),
     ...(jobs > 0 ? [`${jobs} background job${jobs === 1 ? "" : "s"}`] : []),
     ...(monitors > 0 ? [`${monitors} monitor${monitors === 1 ? "" : "s"}`] : []),
   ];
@@ -213,7 +228,7 @@ function report(job: Job, error: unknown): void {
   });
 }
 
-function track(job: Job, ended: Promise<Ended>, stdout: Stdout | undefined, timeoutMs?: number, logError?: () => Error | undefined): void {
+function track(job: Job, ended: Promise<Ended>, stdout: Stdout | undefined, timeoutMs?: number, logError?: () => Error | undefined, notifyAll = false): void {
   const live: Live = { job, events: 0, exited: false };
   runtime.live.set(job.pid, live);
   showStatus();
@@ -225,14 +240,24 @@ function track(job: Job, ended: Promise<Ended>, stdout: Stdout | undefined, time
   let finished = exited;
   if (stdout !== undefined) {
     const admit = floodGate();
+    const wakeups = live.wakeups = monitorWakeups((lines, dropped) => {
+      live.events++;
+      deliver(job, wakeups.takeSummary() + eventMessage(job, lines, dropped), { name: job.name, kind: "event" });
+    }, () => {
+      live.progress = (live.progress ?? 0) + 1;
+      showStatus();
+    }, choice => {
+      live.shadow = choice;
+      showStatus();
+    });
     const batcher = new LineBatcher((lines, dropped) => {
       if (live.reason !== undefined) return;
       if (!admit()) {
         halt(live, "flooded");
         return;
       }
-      live.events++;
-      deliver(job, eventMessage(job, lines, dropped), { name: job.name, kind: "event" });
+      const ctx = !notifyAll && !live.exited && job.sessionId === runtime.sessionId ? runtime.ctx : undefined;
+      wakeups.push(ctx, lines, dropped);
     });
     stdout.stream.on("data", (chunk: string) => batcher.push(chunk));
     // The watch ends when its shell exits. Processes left in its group are stopped; output already
@@ -247,12 +272,16 @@ function track(job: Job, ended: Promise<Ended>, stdout: Stdout | undefined, time
     }).then(async () => {
       await stdout.release();
       batcher.end();
+      wakeups.flush();
     });
     finished = Promise.all([exited, cleaned, drained]).then(([result]) => result);
     live.deadline = setTimeout(() => halt(live, "expired"), timeoutMs);
     live.deadline.unref();
   }
-  finished.then((result) => finish(live, result, stdout?.logError() ?? logError?.())).catch((error) => report(job, error));
+  finished.then((result) => finish(live, result, stdout?.logError() ?? logError?.())).catch((error) => {
+    live.wakeups?.flush();
+    report(job, error);
+  });
 }
 
 /** End a running job from this side; the reason is recorded and its end is reported accordingly. */
@@ -285,7 +314,7 @@ async function finish(live: Live, ended: Ended, logError: Error | undefined): Pr
   }
   const content =
     job.watch === "lines"
-      ? monitorEndMessage(job, end, live.events, reason)
+      ? (live.wakeups?.takeSummary() ?? "") + monitorEndMessage(job, end, live.events, reason)
       : exitMessage(job, end, await tailLog(job.log, EXIT_TAIL_LINES), jobAlive({ ...job, end }));
   deliver(job, [content, `Log cap: ${MAX_LOG_BYTES / 1024 / 1024} MiB per run; excess output is discarded.`, ...notes].join("\n"), { name: job.name, kind: job.watch === "lines" ? "end" : "exit", end });
 }
@@ -447,6 +476,7 @@ function installBackgroundJob(pi: ExtensionAPI) {
     parameters: Type.Object({
       command: Type.String({ description: "Shell command or script. Each stdout line is an event; exit ends the watch." }),
       description: Type.String({ description: "Short description of what is watched, shown in every message." }),
+      notify_all: Type.Optional(Type.Boolean({ description: "Always deliver every batch. Set for explicit watches, including requests for individual progress or heartbeat events." })),
       timeout_ms: Type.Optional(
         Type.Number({
           minimum: 1000,
@@ -473,7 +503,7 @@ function installBackgroundJob(pi: ExtensionAPI) {
         spawnCommand: spawn.spawnCommand,
         signal,
       });
-      spawn.track(job, timeoutMs);
+      spawn.track(job, timeoutMs, params.notify_all || explicitWatch(params.command, params.description));
       const result = { ...job, timeoutMs };
       return { content: [{ type: "text" as const, text: formatResult(result) + modeNote(ctx) }], details: result };
     },
@@ -532,6 +562,7 @@ function installBackgroundJob(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", (_event, ctx) => {
+    runtime.ctx = ctx;
     runtime.api = pi;
     runtime.ui = ctx.hasUI ? ctx.ui : undefined;
     runtime.sessionId = ctx.sessionManager.getSessionId();
@@ -549,6 +580,8 @@ function installBackgroundJob(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (event) => {
+    runtime.ctx = undefined;
+    for (const live of runtime.live.values()) live.wakeups?.flush();
     runtime.ui?.setStatus("background-job", undefined);
     runtime.api = undefined;
     runtime.ui = undefined;

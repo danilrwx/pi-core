@@ -42,9 +42,8 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { SHELL_PERMISSION_EVENT, type ShellPermissionRequest } from "../lib/shell-permission.js";
-import { originalCommand } from "../lib/original-command.js";
 import { emitNeedsInput } from "../lib/needs-input.js";
-import { classifyShellCommand } from "./shell-ast.js";
+import { classifyShellCommand } from "../lib/shell-ast.js";
 import { completeArgs } from "../lib/complete.js";
 import {
   type PermissionLevel,
@@ -62,7 +61,7 @@ import {
   loadPermissionConfig,
   savePermissionConfig,
   invalidateConfigCache,
-} from "./permission-core.js";
+} from "../lib/permission-core.js";
 
 export {
   type PermissionLevel,
@@ -604,8 +603,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName === "bash") {
-      // RTK may run before this handler; judge the command the model asked for.
-      return handleBashToolCall(state, originalCommand(event.toolCallId, event.input.command as string), ctx);
+      return handleBashToolCall(state, event.input.command as string, ctx);
     }
 
     if (event.toolName === "write" || event.toolName === "edit") {

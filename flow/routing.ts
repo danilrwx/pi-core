@@ -1,0 +1,187 @@
+const criteria = {
+  discussion: 'Discuss or explain without inspecting project files.',
+  research: 'Read-only investigation of the project.',
+  change: 'Modify the project.',
+  verify: 'Run checks to verify work.',
+};
+const blockers = {
+  none: 'No blocker.',
+  discoverable: 'Missing information can be found by inspection.',
+  user_decision: 'Only the user can decide how to proceed.',
+};
+const readOnly = new Set(['discussion', 'research']);
+const tokenFields = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'input_tokens', 'output_tokens'];
+
+type Intent = keyof typeof criteria;
+type Blocker = keyof typeof blockers;
+interface Plan { intent: string; ambiguous?: unknown; public_hint?: unknown }
+interface Policy {
+  mode?: string;
+  allow_public_hint?: boolean;
+  shadow_reviewed?: boolean;
+  rate_difficulty?: boolean;
+  confidence_floor?: number;
+}
+interface Audit {
+  classifier?: string;
+  mode: string;
+  intent: string;
+  selected: string;
+  proposed: Intent | null;
+  confidence: number | null;
+  probabilities: Partial<Record<Intent, number>>;
+  disagreement: boolean;
+  blocker: Blocker;
+  proposed_blocker: Blocker | null;
+  blocker_confidence: number | null;
+  blocker_probabilities: Partial<Record<Blocker, number>>;
+  proposed_difficulty?: number;
+  difficulty?: number | null;
+  latency_ms: number;
+  usage: Record<string, number>;
+  fallback: string | null;
+}
+type Result = [intent: string, log: Audit];
+interface RawAnswer { choice?: unknown; confidence?: unknown; probabilities?: unknown }
+interface Decision {
+  classifier?: string;
+  answers: { intent: RawAnswer; blocker: RawAnswer; difficulty?: { score?: unknown; confidence?: unknown } };
+  usage?: Record<string, unknown>;
+}
+
+interface Limits { mode: 'off' | 'shadow' | 'on'; threshold: number; timeoutMs: number }
+
+async function decide(hint: string, key: string, rate: boolean, ipcTimeout: number): Promise<string | null> {
+  const questions = {
+        ...(rate ? { difficulty: {
+          type: 'score', instructions: 'Rate the difficulty of the task.',
+          criteria: ['Direct lookup', 'Routine work', 'Coordinated changes', 'Expert analysis'],
+        }} : {}),
+        intent: { type: 'choice', criteria, instructions: 'Classify the request by intent.' },
+        blocker: { type: 'choice', criteria: blockers, instructions: 'Classify what blocks the request.' },
+  };
+  if (process.send) {
+    // Pi owns credentials and the authenticated provider registry. One call per run.
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { process.off('message', receive); reject(new Error('timeout')); }, ipcTimeout);
+      function receive(reply: unknown) {
+        clearTimeout(timer);
+        if (!reply || typeof reply !== 'object' || !('answers' in reply)) return reject(new Error('unavailable'));
+        const raw = JSON.stringify(reply);
+        resolve(Buffer.byteLength(raw) <= 65536 ? raw : null);
+      }
+      process.once('message', receive);
+      process.send!({classify:{state:{public_hint:hint}, questions}});
+    });
+  }
+  const url = new URL(process.env.JEV_URL!);
+  if (url.protocol !== 'https:') throw new Error('HTTPS required');
+  const response = await fetch(url.href, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model:process.env.JEV_MODEL, state:hint, questions }),
+  });
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error('Jev request failed');
+  }
+  if (!response.body) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > 65536) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+const probability = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+
+function answer<K extends string>({ choice, confidence = null, probabilities = {} }: RawAnswer, choices: Record<K, string>) {
+  if (typeof choice !== 'string' || !Object.hasOwn(choices, choice)
+      || (confidence !== null && !probability(confidence))
+      || !probabilities || typeof probabilities !== 'object' || Array.isArray(probabilities)
+      || Object.entries(probabilities).some(([k, p]) => !Object.hasOwn(choices, k) || !probability(p))) {
+    throw new Error('Invalid answer');
+  }
+  return { choice: choice as K, confidence, probabilities: probabilities as Partial<Record<K, number>> };
+}
+
+/** Only a trusted caller may construct the per-run policy. Never derive consent from plan. */
+export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): Promise<Result> {
+  const { intent, public_hint: hint } = plan;
+  const { allow_public_hint, shadow_reviewed, confidence_floor: floor = 0.6 } = policy;
+  // The host can veto or downgrade an authorized request, never authorize one.
+  let mode = policy.mode ?? 'off';
+  if (limits?.mode === 'off') mode = 'off';
+  if (limits?.mode === 'shadow' && mode === 'apply') mode = 'shadow';
+  const log: Audit = {
+    mode, intent, selected: intent, proposed: null, confidence: null, probabilities: {},
+    disagreement: false, blocker: 'none', proposed_blocker: null, blocker_confidence: null,
+    blocker_probabilities: {}, latency_ms: 0, usage: {}, fallback: null,
+  };
+  function keep(reason: string): Result {
+    log.fallback = reason;
+    return [intent, log];
+  }
+  if (!['shadow', 'apply'].includes(mode)) return keep('disabled');
+  if (plan.ambiguous !== true || typeof intent !== 'string' || !Object.hasOwn(criteria, intent)) {
+    return keep('not_eligible');
+  }
+  if (allow_public_hint !== true) return keep('no_consent');
+  if (typeof hint !== 'string' || !hint.trim() || hint.length > 4000 || [...hint].length > 2000) {
+    return keep('invalid_hint');
+  }
+  if (!probability(floor)) return keep('invalid_floor');
+  const key = process.env.JEV_API_KEY ?? '';
+  if (!process.send && (!key || !process.env.JEV_URL || !process.env.JEV_MODEL)) return keep('missing_key');
+
+  const start = performance.now();
+  let raw: string | null;
+  let scoreConfidence: unknown;
+  try {
+    raw = await decide(hint, key, policy.rate_difficulty === true, (limits?.timeoutMs ?? 4800) + 200);
+  } catch {
+    return keep('request_failed');
+  } finally {
+    log.latency_ms = Number((performance.now() - start).toFixed(3));
+  }
+  try {
+    if (raw === null) return keep('invalid_response');
+    const { answers, usage, classifier }: Decision = JSON.parse(raw);
+    if (process.send && typeof classifier === 'string') log.classifier = classifier;
+    const score = answers.difficulty?.score;
+    if (policy.rate_difficulty === true && typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 3) {
+      log.proposed_difficulty = score;
+      scoreConfidence = answers.difficulty?.confidence;
+    }
+    const proposed = answer(answers.intent, criteria);
+    const blocker = answer(answers.blocker, blockers);
+    log.proposed = proposed.choice;
+    log.confidence = proposed.confidence;
+    log.probabilities = proposed.probabilities;
+    log.disagreement = proposed.choice !== intent;
+    log.proposed_blocker = blocker.choice;
+    log.blocker_confidence = blocker.confidence;
+    log.blocker_probabilities = blocker.probabilities;
+    for (const field of tokenFields) {
+      const count = usage?.[field];
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) log.usage[field] = count;
+    }
+  } catch {
+    return keep('invalid_response');
+  }
+  if (mode === 'shadow') return keep('shadow');
+  if (shadow_reviewed !== true) return keep('shadow_required');
+  const threshold = Math.max(floor, limits?.threshold ?? 0);
+  if (log.confidence === null || log.blocker_confidence === null
+      || Math.min(log.confidence, log.blocker_confidence) < threshold) return keep('low_confidence');
+  log.blocker = log.proposed_blocker;
+  const allowScore = !limits || (probability(scoreConfidence) && scoreConfidence >= threshold);
+  log.difficulty = allowScore ? log.proposed_difficulty ?? null : null;
+  if (log.blocker === 'user_decision') return keep('user_decision');
+  if (!readOnly.has(intent) || !readOnly.has(log.proposed)) return keep('restricted_intent');
+  log.selected = log.proposed;
+  return [log.selected, log];
+}

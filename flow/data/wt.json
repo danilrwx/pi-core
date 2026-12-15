@@ -1,0 +1,73 @@
+{
+  "intent": "change",
+  "request": "Fix wt in a nested directory; preserve the list at root.",
+  "cwd": ".",
+  "write_grant": [
+    "wt"
+  ],
+  "files": {
+    "wt": "wt() {\n  git worktree list\n}\n",
+    "tests.md": "No arguments: list worktrees in root. Enter root from nested directory without listing."
+  },
+  "contract": {
+    "goal": "Return to the root without breaking the root list",
+    "base_ref": "snapshot:3aad7d78293ee16506d0afb4ef7d02358afb00685dba455ac181289bb42bffd7",
+    "scope": {
+      "write": [
+        "wt"
+      ],
+      "protected": [
+        "tests.md"
+      ],
+      "environments": [
+        "local"
+      ]
+    },
+    "budget": {
+      "seconds": 1800,
+      "repairs": 1
+    },
+    "requirements": [
+      {
+        "id": "root",
+        "expected": "list",
+        "sources": [
+          "tests.md:1",
+          "request"
+        ]
+      },
+      {
+        "id": "nested",
+        "expected": "root",
+        "sources": [
+          "tests.md:1",
+          "request"
+        ]
+      }
+    ],
+    "checks": [
+      {
+        "id": "root",
+        "covers": [
+          "root"
+        ],
+        "mandatory": true,
+        "source": "local:wt",
+        "environment_ref": "local",
+        "scenario": "root",
+        "expected": "list"
+      },
+      {
+        "id": "nested",
+        "covers": [
+          "nested"
+        ],
+        "mandatory": true,
+        "source": "local:wt",
+        "environment_ref": "local",
+        "scenario": "nested",
+        "expected": "root"
+      }
+    ]
+  }
+}

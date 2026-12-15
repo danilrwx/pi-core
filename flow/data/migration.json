@@ -1,0 +1,22 @@
+{
+  "source": "stand",
+  "build_ref": "git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "before": {
+    "guest_responds": true,
+    "source_active": true,
+    "target_active": false,
+    "control_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "after": {
+    "guest_responds": true,
+    "source_active": false,
+    "target_active": true,
+    "control_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "cleanup": "complete",
+  "ownership": {
+    "complete": true,
+    "source_stopped": 1,
+    "target_started": 2
+  }
+}

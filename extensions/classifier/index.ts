@@ -1,0 +1,79 @@
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { compare } from './compare.ts';
+import { recommendSkills } from './skills.ts';
+import { hasSample, resetSample } from '../lib/classifier-stats.ts';
+import { preview, policyKey, featureConfig, features, setFeatureMode, type Feature, localOptions, classifierConfig, configPath, defaultOrder, saveClassifier } from '../lib/classifier-config.ts';
+import { classifiers, classifierError } from '../lib/classifier.ts';
+
+import { ensureLocal } from '../lib/local-install.ts';
+import { localModelPath, localPid, readyOnDisk, stopLocal } from '../lib/local-classifier.ts';
+
+export default function classifier(pi: ExtensionAPI) {
+  recommendSkills(pi);
+  pi.on('session_shutdown', async () => { await stopLocal(); });
+  pi.registerCommand('classifier', {
+    description: 'Select a classifier or ordered fallback list: /classifier [status|auto|local|provider/model,...|feature NAME MODE [ORDER]|compare ORDER|validate ORDER]',
+    async handler(args, ctx) {
+      const config = classifierConfig();
+      if (!config) return classifierError(ctx, 'Invalid classifier.json');
+      let choice: string | undefined = args.trim();
+      if (/^(compare|validate)(?:\s|$)/.test(choice)) {
+        const [action,...rest] = choice.split(/\s+/);
+        return compare(ctx, rest.join(' ') || 'local', config.timeoutMs ?? 2500, action === 'validate');
+      }
+      if (choice === 'feature' || choice.startsWith('feature ')) {
+        const [,name,mode,providers,extra] = choice.split(/\s+/);
+        const feature = name as Feature;
+        if (!features.includes(feature) || extra || !['auto','off','shadow','on'].includes(mode)) {
+          return ctx.ui.notify('Use /classifier feature ' + features.join('|') + ' auto|off|shadow|on [provider/model,...]', 'error');
+        }
+        const current = featureConfig(feature, config);
+        const order = providers?.split(',');
+        if (mode === 'on' && (providers || (current.mode !== 'on' && (current.mode !== 'shadow' || !hasSample(feature, policyKey(feature)))))) {
+          return ctx.ui.notify('Run /classifier feature ' + name + ' shadow [order] and review a decision first. Enable without changing the order.', 'warning');
+        }
+        if (mode !== 'off' && (order ?? current.order).length === 1 && (order ?? current.order).includes('local') && !readyOnDisk(localOptions(config.local))) {
+          if (config.local?.model && config.local.model !== localOptions().model) return ctx.ui.notify('Missing configured local model', 'error');
+          if (!await ensureLocal(ctx)) return;
+        }
+        try { await setFeatureMode(feature, mode as 'auto'|'off'|'shadow'|'on', order); resetSample(feature); }
+        catch { return ctx.ui.notify('Invalid feature settings or cannot write classifier.json', 'error'); }
+        return ctx.ui.notify(name + ': ' + mode + ' · ' + featureConfig(feature).order.join(' → '), 'info');
+      }
+      if (!choice) {
+        const options = ctx.modelRegistry.getModelsOfType('classifier')
+          .filter(m => ctx.modelRegistry.getProviderAuthStatus(m.provider).configured)
+          .map(m => `${m.provider}/${m.id}`);
+        choice = await ctx.ui.select(`Classifier: ${config.order.join(' → ')}`, ['status', 'auto', 'local', ...options]);
+      }
+      if (!choice) return;
+      if (choice !== 'status') {
+        const order = choice === 'auto' ? [...defaultOrder] : choice.split(',').map(s => s.trim());
+        if (order.some(item => {
+          const [provider, ...id] = item.split('/');
+          if (!id.length && [...defaultOrder,'llama.cpp'].includes(provider)) return false;
+          return !ctx.modelRegistry.getModelsOfType('classifier', provider === 'local' ? 'llama.cpp' : provider)
+            .some(model => id.length ? model.id === id.join('/') : /(?:^|\/)jev(?:-|$)/.test(model.id));
+        })) return classifierError(ctx, 'Unknown classifier. Settings unchanged');
+        if (choice !== 'auto' && order.includes('local')) {
+          const options = localOptions(config.local);
+          if (options.model === localOptions().model && !await ensureLocal(ctx)) return;
+          if (!readyOnDisk(options)) return ctx.ui.notify('Missing local runtime or model: ' + localModelPath(options), 'error');
+        }
+        try { await saveClassifier({...config, order}); }
+        catch { return classifierError(ctx, 'Cannot save classifier settings'); }
+        if (!order.includes('local')) await stopLocal();
+      }
+      if (choice === 'status') ctx.ui.notify(features.map(f => {
+        const policy = featureConfig(f,config);
+        const state = policy.mode === 'auto' ? (preview(f,policy.mode) ? 'auto (preview)' : 'auto (active)') : policy.mode;
+        return f + ': ' + (f === 'orchestrator' && !config.features?.orchestrator ? 'plan' : state) + ' · ' + policy.order.join(' → ');
+      }).join('\n'), 'info');
+      const active = classifiers(ctx);
+      if (!active.length) return classifierError(ctx, 'No configured classifier is available');
+      const options = localOptions(config.local);
+      const detail = active.some(m => m.local) ? `\nLocal: ${localPid() ? 'running' : 'on demand'}, ${options.threads} threads, ${options.context} tokens, idle ${options.idleTimeout}s` : '';
+      ctx.ui.notify(`Classifier: ${active.map(m => m.key).join(' → ')}${detail}\n${configPath()}`, 'info');
+    },
+  });
+}

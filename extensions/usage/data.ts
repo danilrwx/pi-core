@@ -24,7 +24,7 @@ export interface UsagePoint {
   timestamp: number;
   provider: string;
   model: string;
-  cost: number;
+  cost?: number;
   input: number;
   output: number;
   cacheRead: number;
@@ -34,6 +34,7 @@ export interface UsagePoint {
 
 export interface Totals {
   cost: number;
+  unknownCosts: number;
   input: number;
   output: number;
   cacheRead: number;
@@ -52,6 +53,7 @@ export interface UsageData {
   week: Summary;
   month: Summary;
   all: Summary;
+  prices?: ModelPrice[];
   context?: { tokens: number; contextWindow: number };
 }
 
@@ -66,7 +68,7 @@ export const USAGE_PERIODS = [
 
 export type UsagePeriod = typeof USAGE_PERIODS[number]["key"];
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const CACHE_FILE = "usage-cache.json";
 
 interface CachedFile {
@@ -81,19 +83,37 @@ function finite(value: unknown): number {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
 }
-function costOf(usage: any): number {
+// Pi also writes zero totals for models without pricing metadata.
+export function costOf(usage: any): number | undefined {
   const value = usage?.cost?.total ?? usage?.cost;
-  return finite(value);
+  const n = typeof value === "string" ? Number(value) : value;
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+type Rates = Partial<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+export interface ModelPrice { provider: string; model: string; rates?: Rates }
+
+export function modelPrices(ctx: ExtensionContext, models: ModelTotal[]): ModelPrice[] {
+  const active = ctx.model;
+  const prices: ModelPrice[] = [];
+  if (active) prices.push({ provider: active.provider, model: active.id, rates: active.cost });
+  for (const { provider, model } of models) {
+    if (provider === active?.provider && model === active.id) continue;
+    if (provider === "tools" && model === "summaries") continue;
+    prices.push({ provider, model, rates: ctx.modelRegistry.find(provider, model)?.cost });
+  }
+  return prices;
 }
 function timestampOf(value: unknown, fallback = Date.now()): number {
   const ms = typeof value === "string" ? Date.parse(value) : Number(value);
   return Number.isFinite(ms) ? ms : fallback;
 }
 function emptyTotals(): Totals {
-  return { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, messages: 0 };
+  return { cost: 0, unknownCosts: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, messages: 0 };
 }
 function addPoint(target: Totals, point: UsagePoint): void {
-  target.cost += point.cost;
+  if (point.cost !== undefined && point.cost > 0 && Number.isFinite(point.cost)) target.cost += point.cost;
+  else target.unknownCosts++;
   target.input += point.input;
   target.output += point.output;
   target.cacheRead += point.cacheRead;
@@ -138,8 +158,15 @@ export function startOfWeek(now = Date.now()): number {
   return date.getTime();
 }
 
-export function formatMoney(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return "$0";
+export function formatCost({ cost, unknownCosts }: Pick<Totals, "cost" | "unknownCosts">): string {
+  if (!unknownCosts) return formatMoney(cost);
+  return cost > 0 ? formatMoney(cost) + " + ?" : "unknown";
+}
+
+export function formatMoney(value?: number): string {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return "unknown";
+  if (value === 0) return "$0";
+  if (value < 0.0001) return "<$0.0001";
   if (value >= 1) return `$${value.toFixed(2)}`;
   if (value >= 0.1) return `$${value.toFixed(3)}`;
   return `$${value.toFixed(4)}`;
@@ -172,8 +199,8 @@ function pointFromEntry(entry: any, sessionId: string, fallbackModel?: { provide
     provider,
     model,
     cost: costOf(usage),
-    input: finite(usage.input),
-    output: finite(usage.output),
+    input: finite(usage.input ?? usage.inputTokens),
+    output: finite(usage.output ?? usage.outputTokens),
     cacheRead: finite(usage.cacheRead),
     cacheWrite: finite(usage.cacheWrite),
     source: entry?.type === "message" ? "assistant" : "auxiliary",
@@ -331,10 +358,11 @@ export async function collectUsage(ctx: ExtensionContext): Promise<UsageData> {
   return {
     currentSessionId,
     current,
+    prices: modelPrices(ctx, current.models),
     today: summarize(allPoints, startOfDay(now), now + 1),
     week: summarize(allPoints, startOfWeek(now), now + 1),
     month: summarize(allPoints, startOfMonth(now), now + 1),
     all: summarize(allPoints, 0, now + 1),
-    ...(context ? { context: { tokens: context.tokens ?? 0, contextWindow: context.contextWindow } } : {}),
+    ...(context?.tokens != null ? { context: { tokens: context.tokens, contextWindow: context.contextWindow } } : {}),
   };
 }

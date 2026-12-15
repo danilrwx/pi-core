@@ -15,16 +15,16 @@
   },
   "include": [
     "extensions/permission/*.ts",
-    "extensions/partial-output/*.ts",
-    "extensions/read-watch/*.ts",
-    "extensions/image-preview/*.ts",
-    "extensions/voice/*.ts",
+    "extensions/golangci-lint/*.ts",
+    "extensions/sessions/*.ts",
+    "extensions/background-jobs/*.ts",
+    "extensions/memory/*.ts",
+    "extensions/output/*.ts",
+    "extensions/workspace/*.ts",
     "extensions/prefix/*.ts",
     "extensions/question/*.ts",
     "extensions/todo/*.ts",
-    "extensions/index/*.ts",
-    "extensions/rtk/*.ts",
-    "extensions/usage/*.ts",
-    "extensions/batch/*.ts"
+    "extensions/code-intelligence/*.ts",
+    "extensions/usage/*.ts"
   ]
 }

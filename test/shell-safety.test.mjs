@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti, sdk } from "./host.mjs";
-const { classifyShellCommand } = await jiti.import("../extensions/permission/shell-ast.ts");
-const partial = await jiti.import("../extensions/partial-output/index.ts");
+const { classifyShellCommand } = await jiti.import("../extensions/lib/shell-ast.ts");
+const partial = await jiti.import("../extensions/output/partial.ts");
 
 for (const command of [
   "git diff && rm -rf /", "git status\nrm -rf /", "git diff | sudo true", "env X=1 rm -rf /",

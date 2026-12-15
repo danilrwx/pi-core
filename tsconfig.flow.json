@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "lib": ["ES2024"], "module": "NodeNext",
+    "strict": true, "noEmit": true, "skipLibCheck": true, "types": ["node"],
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true
+  },
+  "include": ["flow/*.ts", "extensions/orchestrator/index.ts", "extensions/classifier/index.ts"]
+}

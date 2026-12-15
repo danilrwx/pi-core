@@ -1,0 +1,583 @@
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { ai, jiti, sdk } from "./host.mjs";
+
+const controller = process.env.PI_TEST_MANAGED_FLOW ?? join(import.meta.dirname, "../flow/controller.ts");
+const data = process.env.FLOW_DATA ?? join(import.meta.dirname, "../flow/data");
+
+type RequestBody = { model: string; tools?: unknown[]; messages: { role: string; content: string }[] };
+type ControllerCall = { plan: string; token?: string; reply?: string; usage?: { seconds: number } };
+type Commands = Record<string, { handler(args: string, ctx: object): Promise<void> }>;
+type TestTool = {
+  name: string;
+  execute(id: string, params: { plan: unknown }, signal: AbortSignal | undefined, update: undefined, ctx: object):
+    Promise<{ details: Record<string, any> }>;
+};
+
+const { default: orchestrator, stageEffort } = await jiti.import("../extensions/orchestrator/index.ts");
+const model = { provider: "managed-mock", api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1",
+  id: "fake", name: "fake", input: ["text"], reasoning: false, contextWindow: 32000, maxTokens: 1000,
+  cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0 } };
+const provider = { api: model.api, baseUrl: model.baseUrl, apiKey: "offline", models: [model, ...["light", "regular", "expert"].map(id => ({ ...model, id, name: id }))] };
+
+function fixture(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), "managed ; flow-"));
+  const path = join(cwd, "controller.ts"), log = join(cwd, "calls");
+  const env = { FLOW_PRESET: process.env.FLOW_PRESET, MANAGED_FLOW: process.env.MANAGED_FLOW, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    FLOW_HOME: process.env.FLOW_HOME, FLOW_PI_WEAK: process.env.FLOW_PI_WEAK,
+    FLOW_PI_MEDIUM: process.env.FLOW_PI_MEDIUM, FLOW_PI_STRONG: process.env.FLOW_PI_STRONG };
+  Object.assign(process.env, { FLOW_PRESET: "current", FLOW_PI_WEAK: "light", FLOW_PI_MEDIUM: "regular", FLOW_PI_STRONG: "expert" });
+  t.after(() => {
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(cwd, { force: true, recursive: true });
+  });
+  process.env.MANAGED_FLOW = path;
+  process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
+  writeFileSync(join(cwd, "AGENTS.md"), "PRIVATE CONTEXT");
+  writeFileSync(path, String.raw`import assert from "node:assert/strict";
+import { appendFileSync, readFileSync } from "node:fs";
+assert.equal(process.argv.length, 2);
+assert.equal(import.meta.dirname, process.cwd());
+assert.equal(process.execPath, ${JSON.stringify(process.execPath)});
+const data = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync("calls", JSON.stringify(data) + "\n");
+const { plan, token = "secret-0" } = data;
+const step = Number(token.split("-")[1]) + 1;
+const result: { summary: { count: number }; stage?: object } = { summary: { count: step - 1 } };
+if (plan === "bad") throw new Error("private failure");
+if (plan === "loop" || step <= (plan === "plan_1-A" ? 2 : 1)) {
+  result.stage = { token: "secret-" + step, role: "worker", prompt: "stage " + step, seconds: plan === "timeout" ? 0.3 : 5 };
+}
+console.log(plan === "invalid" ? "private invalid JSON" : JSON.stringify(result));
+`);
+  return { cwd, path, calls: (): ControllerCall[] => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [] };
+}
+
+function tool(commands: Commands = {}, events?: object) {
+  const tools: TestTool[] = [];
+  orchestrator({ events, registerCommand: (name, command) => commands[name] = command, registerTool: t => tools.push(t) });
+  assert.ok(tools.length <= 1);
+  return tools[0];
+}
+
+async function context(cwd: string, current = model, config = provider) {
+  const runtime = await sdk.ModelRuntime.create({ credentials: new ai.InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+  runtime.registerProvider(current.provider, config);
+  return { cwd, sessionManager: { getSessionId: () => cwd }, model: current, modelRegistry: new sdk.ModelRegistry(runtime), runtime };
+}
+
+function response(text: string | null, name?: string | null, args?: object) {
+  const delta = name ? { tool_calls: [{ index: 0, id: `call_${name}`, type: "function",
+    function: { name, arguments: JSON.stringify(args ?? (name === "task" ? {} : { plan: "plan_1-A" })) } }] } : { content: text };
+  const chunk = { id: "chat_1", object: "chat.completion.chunk", created: 1, model: model.id,
+    choices: [{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: name ? "tool_calls" : "stop" }],
+    usage: { prompt_tokens: 11, prompt_tokens_details: { cached_tokens: 4 }, completion_tokens: 3, total_tokens: 14 } };
+  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+test("opt-in only; bad plans and controller failures cannot leak controller output", async t => {
+  const { cwd, path, calls } = fixture(t);
+  delete process.env.MANAGED_FLOW;
+  assert.equal(tool(), undefined);
+  for (const value of ["controller.ts", join(cwd, "AGENTS.md"), join(cwd, "missing/controller.ts")]) {
+    process.env.MANAGED_FLOW = value;
+    assert.equal(tool(), undefined);
+  }
+  process.env.MANAGED_FLOW = path;
+  const { execute, name } = tool();
+  assert.equal(name, "orchestrate");
+  for (const plan of ["", "../plan", "x;id", "a b", "a\n", 123]) {
+    await assert.rejects(execute("id", { plan }, undefined, undefined, { cwd }), /Invalid orchestrator plan/);
+  }
+  assert.deepEqual(calls(), []);
+  for (const plan of ["bad", "invalid"]) {
+    await assert.rejects(execute("id", { plan }, undefined, undefined, { cwd, sessionManager: { getSessionId: () => cwd } }), error => !String(error).includes("private"));
+  }
+});
+
+test("real Pi entry: ordinary chat and task run normally, stages see no parent state or tools", async t => {
+  const { cwd, calls } = fixture(t);
+  const { runtime } = await context(cwd);
+  const agentDir = sdk.getAgentDir(), settingsManager = sdk.SettingsManager.inMemory({ cacheWarming: "off", retry: { enabled: false } });
+  let tasks = 0;
+  const resourceLoader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+    noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true, systemPrompt: "PARENT SYSTEM",
+    additionalExtensionPaths: [join(import.meta.dirname, "../extensions/orchestrator/index.ts")],
+    disabledBuiltinExtensions: ["mcp", "llama", "codemode"], extensionFactories: [pi => {
+      pi.registerTool({ name: "task", label: "Task", description: "ordinary task", parameters: { type: "object", properties: {} },
+        async execute() { tasks++; return { content: [{ type: "text", text: "ordinary result" }], details: {} }; } });
+    }] });
+  await resourceLoader.reload();
+  assert.deepEqual(resourceLoader.getExtensions().errors, []);
+  const { session } = await sdk.createAgentSession({ cwd, agentDir, settingsManager, resourceLoader, model, modelRuntime: runtime,
+    tools: ["task", "orchestrate"], sessionManager: sdk.SessionManager.inMemory(cwd) });
+  t.after(() => session.dispose());
+  const parent: RequestBody[] = [], stages: RequestBody[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (!body.tools?.length) {
+      stages.push(body);
+      return response(`answer ${stages.length}`);
+    }
+    parent.push(body);
+    return response("ordinary answer", [null, "task", null, "orchestrate"][parent.length - 1]);
+  });
+  await session.prompt("ordinary chat");
+  assert.equal(session.getLastAssistantText(), "ordinary answer");
+  await session.prompt("ordinary task");
+  assert.equal(tasks, 1);
+  assert.deepEqual(calls(), []);
+  await session.prompt("managed request");
+  assert.equal(stages.length, 2);
+  assert.equal(parent.length, 5);
+  for (const [i, body] of stages.entries()) {
+    assert.deepEqual(body.tools ?? [], []);
+    assert.deepEqual(body.messages.map(m => m.role), ["system", "user"]);
+    assert.match(body.messages[0].content, /worker/);
+    assert.match(JSON.stringify(body.messages[1]), new RegExp(`stage ${i+1}`));
+    assert.doesNotMatch(JSON.stringify(body), /ordinary|PARENT|PRIVATE|answer|orchestrate|secret-/);
+  }
+  const [first, ...posts] = calls();
+  assert.deepEqual(first, { plan: "plan_1-A" });
+  assert.equal(posts.length, 2);
+  for (const [i, post] of posts.entries()) {
+    assert.ok(post.usage);
+    const { seconds, ...usage } = post.usage;
+    assert.ok(seconds > 0);
+    assert.deepEqual(usage, { uncached_input: 7, cached_input: 4, cache_write: 0, output: 3, cost: 0.000015, window_growth: 0 });
+    assert.deepEqual(post, { plan: first.plan, token: `secret-${i+1}`, reply: `answer ${i+1}`, usage: post.usage });
+  }
+  const result = session.messages.find(m => m.role === "toolResult" && m.toolName === "orchestrate");
+  assert.deepEqual(result.details, { count: 2 });
+  assert.deepEqual(result.content, [{ type: "text", text: '{"count":2}' }]);
+  assert.doesNotMatch(JSON.stringify(parent), /secret-|answer [12]|stage [12]/);
+  assert.equal(tasks, 1);
+});
+
+test("cap at three stages; provider failures post an empty reply", async t => {
+  const { cwd, calls } = fixture(t);
+  const ctx = await context(cwd);
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response("error", { status: 400 }));
+  const result = await tool().execute("id", { plan: "loop" }, undefined, undefined, ctx);
+  assert.equal(fetch.mock.callCount(), 3);
+  assert.deepEqual(calls(), [{ plan: "loop" }, ...[1, 2, 3].map(i => ({ plan: "loop", token: `secret-${i}`, reply: "" }))]);
+  assert.deepEqual(result.details, { count: 3 });
+});
+
+test("a child cannot write even if the provider requests the tool", async t => {
+  const { cwd } = fixture(t);
+  const ctx = await context(cwd);
+  const path = join(cwd, "forbidden");
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => ++requests === 1
+    ? response(null, "write", { path, content: "unexpected" }) : response("done"));
+  await tool().execute("id", { plan: "demo" }, undefined, undefined, ctx);
+  assert.ok(requests > 0);
+  assert.equal(existsSync(path), false);
+});
+
+test("actual controller: research plan reaches researched", async t => {
+  const { cwd } = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, "private-"));
+  writeFileSync(join(home, "demo.json"), JSON.stringify({ cwd, intent: "research", request: "What?",
+    bounds: "wt", stop: "definition", files: { wt: "example" } }));
+  const ctx = await context(cwd);
+  const requests: RequestBody[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return response(JSON.stringify({ conclusion: "ok", sources: ["wt"], unknown: [] }));
+  });
+  const { details } = await tool().execute("id", { plan: "demo" }, undefined, undefined, ctx);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].tools ?? [], []);
+  assert.match(JSON.stringify(requests[0].messages), /example/);
+  assert.equal(details.state, "researched");
+  assert.equal(requests[0].model, "light");
+  assert.equal(details.last_model.model, "managed-mock/light");
+  assert.equal(ctx.model.id, "fake");
+  assert.equal(details.result.conclusion, "ok");
+  const { metrics } = JSON.parse(readFileSync(join(home, "demo.run.json"), "utf8"));
+  assert.equal(metrics.at(-1).window_growth, null);
+  assert.equal(metrics.at(-1).uncached_input, 7);
+});
+
+test('stage effort spans only Pi-supported levels; explicit effort wins even when off', () => {
+  const child = { ...model, reasoning:true, thinkingLevelMap:{ minimal:null, medium:null, xhigh:'xhigh', max:'max' } };
+  assert.deepEqual([0, 0.75, 1.5, 2.25, 3].map(difficulty => stageEffort(child, {difficulty}, 'medium')),
+    ['off', 'low', 'high', 'xhigh', 'max']);
+  assert.equal(stageEffort(child, {difficulty:3, effort:'off'}), 'off');
+  assert.equal(stageEffort(child, {difficulty:0, effort:'medium'}), 'high');
+  assert.equal(stageEffort(model, {difficulty:3, effort:'max'}), 'off');
+  assert.equal(stageEffort(child, {}, 'low'), 'low');
+});
+
+test('controller selects effort on the actual child, records it, and leaves the parent alone', async t => {
+  const {cwd} = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'private-'));
+  const config = {...provider, models:provider.models.map(m => m.id === 'expert' ? {...m, reasoning:true} : m)};
+  const ctx = {...await context(cwd, model, config), thinkingLevel:'off'};
+  const sent: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)).reasoning_effort);
+    return response(JSON.stringify({conclusion:'ok', sources:['wt'], unknown:[]}));
+  });
+  for (const [plan, effort, expected] of [['auto', undefined, 'high'], ['override', 'low', 'low']] as const) {
+    writeFileSync(join(home, `${plan}.json`), JSON.stringify({cwd, intent:'research', request:'migration',
+      bounds:'wt', stop:'definition', files:{wt:'example'}, effort}));
+    const {details} = await tool().execute('id', {plan}, undefined, undefined, ctx);
+    assert.equal(details.state, 'researched');
+    assert.equal(details.last_model.effort, expected);
+    assert.equal(details.last_model.model, 'managed-mock/expert');
+    assert.equal(ctx.model.id, 'fake');
+    assert.equal(ctx.thinkingLevel, 'off');
+  }
+  assert.deepEqual(sent, ['high','low']);
+});
+
+test("missing tier model keeps the current provider and records fallback", async t => {
+  const { cwd } = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  process.env.FLOW_PI_WEAK = "missing-id";
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, "private-"));
+  writeFileSync(join(home, "demo.json"), JSON.stringify({ cwd, intent: "research", request: "What?",
+    bounds: "wt", stop: "definition", files: { wt: "example" } }));
+  const ctx = await context(cwd);
+  const models: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    models.push(JSON.parse(String(init?.body)).model);
+    return response(JSON.stringify({ conclusion: "ok", sources: ["wt"], unknown: [] }));
+  });
+  const { details } = await tool().execute("id", { plan: "demo" }, undefined, undefined, ctx);
+  assert.deepEqual(models, ["fake"]);
+  assert.equal(details.last_model.fallback, "no_same_provider_model");
+  assert.equal(details.last_model.model, "managed-mock/fake");
+});
+
+test("portable sequence: review, defect, repair, fresh acceptance", async t => {
+  const { cwd } = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, "private-"));
+  const seq = JSON.parse(readFileSync(join(data, "sequence.json"), "utf8"));
+  writeFileSync(join(home, "wt.json"), readFileSync(join(data, "wt.json")));
+  const ctx = await context(cwd);
+  const answers = [seq.review, seq.bad, seq.good];
+  const models: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    models.push(JSON.parse(String(init?.body)).model);
+    return response(JSON.stringify(answers.shift()));
+  });
+  const advance = async () => (await tool().execute("id", { plan: "wt" }, undefined, undefined, ctx)).details;
+  const operator = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [controller, "--operator", "wt", ...args], { cwd, encoding: "utf8" })).summary;
+  const planned = await advance();
+  const running = operator("approve", planned.approval);
+  const bad = await advance();
+  assert.equal(bad.requirements.root.root, "fail");
+  const repair = operator("repair");
+  const good = await advance();
+  assert.deepEqual([planned, running, bad, repair, good].map(x => x.state), seq.states);
+  assert.notEqual(good.candidate_ref, bad.candidate_ref);
+  assert.equal(answers.length, 0);
+  assert.deepEqual(models, ["regular", "regular", "expert"]);
+  assert.equal(good.last_model.tier, "strong");
+  assert.equal(ctx.model.id, "fake");
+});
+
+for (const plan of ["timeout", "cancel"]) {
+  test(`${plan} aborts the provider; only stage timeout posts an empty reply`, { timeout: 5000 }, async t => {
+    const { cwd, calls } = fixture(t);
+    const ctx = await context(cwd);
+    const ac = new AbortController();
+    let aborted = false;
+    const keepAlive = setTimeout(() => ac.abort(), 4000);
+    t.after(() => clearTimeout(keepAlive));
+    t.mock.method(globalThis, "fetch", (_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      assert.ok(signal);
+      signal.addEventListener("abort", () => { aborted = true; reject(signal.reason); }, { once: true });
+      if (plan === "cancel") setImmediate(() => ac.abort());
+    }));
+    const work = tool().execute("id", { plan }, ac.signal, undefined, ctx);
+    if (plan === "cancel") {
+      await assert.rejects(work, { name: "AbortError" });
+      assert.deepEqual(calls(), [{ plan }]);
+    } else {
+      assert.deepEqual((await work).details, { count: 1 });
+      assert.deepEqual(calls(), [{ plan }, { plan, token: "secret-1", reply: "" }]);
+    }
+    assert.equal(aborted, true);
+  });
+}
+
+test("Provider chooses the middle of a five-model ladder, with prices from the controller", async t => {
+  const { cwd } = fixture(t);
+  delete process.env.FLOW_PI_MEDIUM;
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, "private-"));
+  const plan = JSON.parse(readFileSync(join(data, "wt.json"), "utf8"));
+  writeFileSync(join(home, "wt.json"), JSON.stringify({...plan, model_preset: "custom"}));
+  const current = {...model, provider: "demo"};
+  const ctx = await context(cwd, current, {...provider, models:[current, {...current, id:"middle"}]});
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)).model);
+    return response(JSON.stringify(JSON.parse(readFileSync(join(data, "sequence.json"), "utf8")).review));
+  });
+  const events = { emit(name: string, query: { provider:string; catalog?:unknown }) {
+    assert.equal(name, "flow:presets");
+    assert.equal(query.provider, "demo");
+    query.catalog = { provider:"demo", ladders:{ custom:
+      ["a","b","middle","d","e"].map(id=>({id,usd_per_million:{input:1,output:2,cache_read:0.5}})) } };
+  }};
+  const { details } = await tool({},events).execute("id", { plan: "wt" }, undefined, undefined, ctx);
+  assert.deepEqual(requests, ["middle"]);
+  assert.equal(details.last_model.step, 3);
+  assert.equal(details.last_model.usd_per_million.input, 1);
+  assert.ok(Math.abs(details.last_model.estimated_usd - 0.000015) < 1e-14);
+  assert.equal(ctx.model.id, "fake");
+});
+
+test('Pi /flow-preset gpt: subscription only, no API fallback, no global changes',
+  async t => {
+  const { cwd } = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'private-'));
+  const commands: Commands = {}, entry = tool(commands), ctx = await context(cwd);
+  const before = process.env.FLOW_PRESET;
+  await commands['flow-preset'].handler('gpt', { ...ctx, ui:{notify(){}} });
+  assert.equal(process.env.FLOW_PRESET, before);
+  const run = async (plan: string, session: object, request = 'lookup') => {
+    writeFileSync(join(home, `${plan}.json`), JSON.stringify({ cwd, intent:'research', request,
+      bounds:'wt', stop:'definition', files:{wt:'example'} }));
+    return (await entry.execute('id', {plan}, undefined, undefined, session)).details;
+  };
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)).model);
+    const text = JSON.stringify({conclusion:'ok',sources:['wt'],unknown:[]});
+    const item = {id:'msg_1', type:'message', role:'assistant', status:'completed', content:[{type:'output_text',text,annotations:[]}]};
+    const events = [
+      {type:'response.created',response:{id:'resp_1'}},
+      {type:'response.output_item.added',output_index:0,item:{...item,content:[]}},
+      {type:'response.output_text.delta',output_index:0,content_index:0,delta:text},
+      {type:'response.output_item.done',output_index:0,item},
+      {type:'response.completed',response:{id:'resp_1',status:'completed',output:[item],usage:{input_tokens:20,output_tokens:10,total_tokens:30}}},
+    ];
+    return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''),
+      {headers:{'Content-Type':'text/event-stream'}});
+  });
+  assert.equal((await run('other',ctx)).state,'blocked');
+  const credentials = new ai.InMemoryCredentialStore();
+  const create = sdk.ModelRuntime.create.bind(sdk.ModelRuntime);
+  t.mock.method(sdk.ModelRuntime, 'create', opts => create({...opts, credentials, modelsPath:null}));
+  const session = async () => {
+    const runtime = await sdk.ModelRuntime.create({allowModelNetwork:false});
+    const modelRegistry = new sdk.ModelRegistry(runtime);
+    const current = modelRegistry.find('openai','gpt-6.3-astra') ?? modelRegistry.find('openai','gpt-6-astra');
+    assert.ok(current);
+    return {...ctx,modelRegistry,model:current};
+  };
+  await credentials.modify('openai', async () => ({type:'api_key',key:'offline'}));
+  assert.equal((await run('api',await session())).state,'blocked');
+  assert.deepEqual(requests,[]);
+  await credentials.modify('openai',async () => ({type:'oauth',access:'offline',refresh:'offline',expires:Date.now()+3600000}));
+  const oauth = await session();
+  if (!oauth.modelRegistry.find('openai','gpt-6.1-terra')) {
+    // The pinned Pi 1.3 catalog must block, not silently use Terra 5.6.
+    assert.equal((await run('old_catalog', oauth, 'compare')).state, 'blocked');
+    assert.deepEqual(requests, []);
+    return;
+  }
+  for (const [plan,request,id] of [['lookup','lookup','gpt-6-luna'],['compare','compare','gpt-6.1-terra'],['risk','migration','gpt-6.3-astra']]) {
+    const details = await run(plan,oauth,request);
+    assert.equal(requests.at(-1),id);
+    assert.equal(details.state,'researched');
+    assert.equal(details.last_model.preset,'gpt');
+    assert.equal(details.last_model.estimated_usd,null);
+    assert.equal(JSON.parse(readFileSync(join(home,`${plan}.run.json`), "utf8")).metrics.at(-1).cost,null);
+  }
+  const plan = JSON.parse(readFileSync(join(data, 'wt.json'), "utf8"));
+  writeFileSync(join(home, 'change.json'), JSON.stringify({...plan, cwd}));
+  await entry.execute('id', {plan:'change'}, undefined, undefined, oauth);
+  assert.equal(requests.at(-1), 'gpt-6.2-sol');
+  assert.equal(oauth.model.id,'gpt-6.3-astra');
+  assert.equal(requests.length,4);
+});
+
+test('Pi defaults to GPT even with provider ladders and never falls through to a paid chat', async t => {
+  const {cwd} = fixture(t);
+  delete process.env.FLOW_PRESET;
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'private-'));
+  writeFileSync(join(home,'demo.json'), JSON.stringify({cwd,intent:'research',request:'lookup',bounds:'wt',stop:'definition',files:{wt:'example'}}));
+  const ctx = await context(cwd);
+  const events = {emit(_name:string, query:{catalog?:object}) {
+    query.catalog = {provider:model.provider, defaultPreset:'custom', ladders:{custom:[{id:'regular',usd_per_million:null}]}};
+  }};
+  const fetch = t.mock.method(globalThis,'fetch',async () => { throw new Error('unexpected network'); });
+  const {details} = await tool({},events).execute('id',{plan:'demo'},undefined,undefined,ctx);
+  assert.equal(details.state,'blocked');
+  assert.equal(JSON.parse(readFileSync(join(home,'demo.run.json'),'utf8')).ladder.preset,'gpt');
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test('Pi classifier IPC: OpenRouter payment rejection selects the next authorized classifier, not a chat model', async t => {
+  const {cwd} = fixture(t);
+  const {saveClassifier} = await import('../extensions/lib/classifier-config.ts');
+  await saveClassifier({order:['openrouter','demo/group/judge']});
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'private-'));
+  const ctx = await context(cwd);
+  const registry = ctx.modelRegistry;
+  const list = registry.getModelsOfType.bind(registry);
+  const run = registry.classify.bind(registry);
+  t.mock.method(registry,'getModelsOfType',(type:string,p:string)=>p==='demo'?[{provider:p,id:'group/judge'}]:list(type,p));
+  t.mock.method(registry,'getProviderAuthStatus',()=>({configured:true}));
+  t.mock.method(registry,'classify',async (m:any,body:any,opts:any)=>{
+    assert.deepEqual(body.state,{public_hint:'public'});
+    assert.equal(opts.maxRetries,0);
+    if(m.provider==='openrouter') return run(m,body,{...opts,apiKey:'mock'});
+    assert.equal(m.id,'group/judge');
+    return {stopReason:'stop',answers:{intent:{choice:'research',confidence:0.93},blocker:{choice:'none',confidence:1}}};
+  });
+  const requests:string[]=[];
+  let status = 402;
+  t.mock.method(globalThis,'fetch',async (url, init)=>{
+    requests.push(String(url));
+    assert.ok(!String(init?.body).includes('PRIVATE'));
+    return new Response('{}',{status});
+  });
+  async function check(plan:string,ambiguous=true) {
+    writeFileSync(join(home,plan+'.json'),JSON.stringify({cwd,intent:'discussion',request:'PRIVATE',ambiguous,public_hint:'public',jev:{mode:'shadow',allow_public_hint:true}}));
+    await tool().execute('id',{plan},undefined,undefined,ctx);
+    return JSON.parse(readFileSync(join(home,plan+'.run.json'),'utf8')).routing;
+  }
+  assert.equal((await check('explicit',false)).fallback,'not_eligible');
+  assert.equal(requests.length,0);
+  const audit = await check('payment');
+  assert.deepEqual(requests,['https://openrouter.ai/api/v1/systemone']);
+  assert.equal(audit.classifier,'demo/group/judge');
+  assert.equal(audit.fallback,'shadow');
+  assert.equal(audit.selected,'discussion');
+  status = 503;
+  assert.equal((await check('uncertain')).fallback,'request_failed');
+  assert.equal(requests.length,2);
+});
+
+test('orchestrator feature can veto, shadow or restrict plan opt-in but cannot grant consent', async t => {
+  const {cwd} = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'private-'));
+  const {saveClassifier} = await import('../extensions/lib/classifier-config.ts');
+  const {classifierStats} = await import('../extensions/lib/classifier-stats.ts');
+  const count = () => classifierStats().find(row => row.feature === 'orchestrator')?.applied ?? 0;
+  const before = count();
+  const ctx = await context(cwd);
+  t.mock.method(ctx.modelRegistry, 'getModelsOfType', (_type:string, provider:string) => [{provider, id:'demo/jev'}]);
+  t.mock.method(ctx.modelRegistry, 'getProviderAuthStatus', () => ({configured:true}));
+  const calls:string[] = [];
+  t.mock.method(ctx.modelRegistry, 'classify', async (m:{provider:string}) => {
+    calls.push(m.provider);
+    return {stopReason:'stop',answers:{intent:{choice:'research',confidence:0.9},blocker:{choice:'none',confidence:1},difficulty:{score:3,confidence:1}}};
+  });
+  async function check(plan:string, mode:'off'|'shadow'|'on', overrides:object = {}, threshold=0.8) {
+    await saveClassifier({order:['other'], features:{orchestrator:{mode, order:['demo'], threshold, timeoutMs:750}}});
+    const jev = {mode:'apply', shadow_reviewed:true, allow_public_hint:true, rate_difficulty:true};
+    writeFileSync(join(home, `${plan}.json`), JSON.stringify({cwd, intent:'discussion', ambiguous:true,
+      public_hint:'public', jev, ...overrides}));
+    await tool().execute('id', {plan}, undefined, undefined, ctx);
+    return JSON.parse(readFileSync(join(home, `${plan}.run.json`), 'utf8')).routing;
+  }
+  assert.equal((await check('veto', 'off')).fallback, 'disabled');
+  assert.equal((await check('no_plan', 'on', {jev:undefined})).fallback, 'disabled');
+  assert.equal((await check('no_consent', 'on', {jev:{mode:'apply'}})).fallback, 'no_consent');
+  assert.equal((await check('explicit', 'on', {ambiguous:false})).fallback, 'not_eligible');
+  assert.deepEqual(calls, []);
+  const shadow = await check('shadow', 'shadow');
+  assert.equal(shadow.fallback, 'shadow');
+  assert.equal(shadow.selected, 'discussion');
+  assert.equal(shadow.proposed_difficulty, 3);
+  assert.equal(shadow.difficulty, undefined);
+  assert.equal((await check('plan_shadow', 'on', {jev:{allow_public_hint:true,mode:'shadow'}})).fallback, 'shadow');
+  assert.equal((await check('low', 'on', {}, 0.95)).fallback, 'low_confidence');
+  assert.equal((await check('low_plan', 'on', {jev:{mode:'apply',allow_public_hint:true,shadow_reviewed:true,confidence_floor:0.99}})).fallback, 'low_confidence');
+  assert.equal(count(), before);
+  assert.equal((await check('active', 'on')).selected, 'research');
+  assert.equal(count(), before + 1);
+  assert.deepEqual(calls, Array(5).fill('demo'));
+});
+
+test('local classifier only: native decision model, explicit chat classifier, no remote fallback', async t => {
+  const {classifiers, classify} = await import('../extensions/lib/classifier.ts');
+  fixture(t);
+  const {saveClassifier} = await import('../extensions/lib/classifier-config.ts');
+  await saveClassifier({order:['llama.cpp']});
+  const baseUrl='http://127.0.0.1:9931/v1';
+  const models=[{provider:'llama.cpp',id:'chat',api:'llama-cpp-classify',baseUrl},
+    {provider:'llama.cpp',id:'remote',api:'typesafe-system-one',baseUrl:'https://remote.invalid'},
+    {provider:'llama.cpp',id:'local/judge',api:'typesafe-system-one',baseUrl}];
+  const requests:string[]=[];
+  const ctx={modelRegistry:{
+    getModelsOfType(type:string,p:string){assert.equal(p,'llama.cpp');return models;},
+    getProviderAuthStatus(){return {configured:true};},
+    async classify(m:any,_body:any,options:any){
+      requests.push(m.id);
+      assert.throws(()=>options.fetch('https://remote.invalid'),/loopback/);
+      await options.fetch(m.baseUrl+'/systemone');
+      return {stopReason:'stop',answers:{}};
+    }
+  }} as unknown as Parameters<typeof classifiers>[0];
+  const fetch=t.mock.method(globalThis,'fetch',async (_url,init)=>{assert.equal(init?.redirect,'error');return Response.json({});});
+  const res=await classify(ctx,{state:{},questions:{}},new AbortController().signal);
+  assert.equal(res.key,'llama.cpp/local/judge');
+  assert.equal(fetch.mock.callCount(),1);
+  await saveClassifier({order:['local/chat']});
+  assert.equal(classifiers(ctx)[0].model.id,'chat');
+  await saveClassifier({order:['local/remote']});
+  assert.deepEqual(classifiers(ctx),[]);
+  await saveClassifier({order:['llama.cpp']});
+  models.pop();
+  await assert.rejects(classify(ctx,{state:{},questions:{}},new AbortController().signal));
+  assert.deepEqual(requests,['local/judge']);
+});
+
+test('classifier command saves JSON, preserves options and never falls back from invalid settings', async t => {
+  fixture(t);
+  const {default:register} = await jiti.import('../extensions/classifier/index.ts');
+  const {classifiers, classify} = await import('../extensions/lib/classifier.ts');
+  const {configPath, saveClassifier} = await import('../extensions/lib/classifier-config.ts');
+  const commands:Commands = {};
+  register({on() {},registerCommand:(name:string,cmd:Commands[string])=>commands[name]=cmd});
+  const messages:string[]=[];
+  const ctx = {ui:{notify:(text:string)=>messages.push(text)},modelRegistry:{
+    getModelsOfType:(_type:string,p:string)=>p==='flant'?[{provider:p,id:'demo/jev'}]:[],
+    getProviderAuthStatus:()=>({configured:true})
+  }} as unknown as Parameters<typeof classifiers>[0];
+  const run = (args:string)=>commands.classifier.handler(args,ctx);
+  const previousHome = process.env.HOME;
+  process.env.HOME = process.env.PI_CODING_AGENT_DIR;
+  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
+  assert.equal(classifiers(ctx)[0].key,'flant/demo/jev');
+  await saveClassifier({order:['local'],memory:true,threshold:0.7});
+  await run('flant/demo/jev');
+  assert.deepEqual(JSON.parse(readFileSync(configPath(),'utf8')),{order:['flant/demo/jev'],memory:true,threshold:0.7});
+  await run('invalid');
+  assert.match(messages.at(-1)!,/Unknown classifier/);
+  assert.equal(classifiers(ctx)[0].key,'flant/demo/jev');
+  await run('openrouter');
+  assert.deepEqual(classifiers(ctx),[]);
+  await assert.rejects(classify(ctx,{state:{},questions:{}},new AbortController().signal));
+  assert.match(messages.at(-1)!,/\/classifier.*\/login openrouter/);
+  writeFileSync(configPath(),'{broken');
+  await run('auto');
+  assert.match(messages.at(-1)!,/Invalid classifier.json/);
+  assert.deepEqual(classifiers(ctx),[]);
+  assert.equal(readFileSync(configPath(),'utf8'),'{broken');
+});

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 
-const { skeleton, formatSkeleton } = await jiti.import("../extensions/index/index.ts");
+const { skeleton, formatSkeleton } = await jiti.import("../extensions/code-intelligence/skeleton.ts");
 
 test("index extracts TypeScript and Python symbols with approximate ranges", () => {
   const ts = `import { x } from "./x";
@@ -46,7 +46,7 @@ def helper():
 });
 
 test("index converts exact LSP DocumentSymbols and preserves nesting", async () => {
-  const { fromLspSymbols, formatSkeleton } = await jiti.import("../extensions/index/index.ts");
+  const { fromLspSymbols, formatSkeleton } = await jiti.import("../extensions/code-intelligence/skeleton.ts");
   const text = `import x from "x";\nexport class Foo {\n  bar() {\n  }\n}\n`;
   const symbols = [{
     name: "Foo", kind: 5, range: { start: { line: 1, character: 0 }, end: { line: 4, character: 1 } },
@@ -66,7 +66,7 @@ test("index converts exact LSP DocumentSymbols and preserves nesting", async () 
 });
 
 test("index uses tree-sitter for languages without a language server", async () => {
-  const { treeSitterSkeleton } = await jiti.import("../extensions/index/index.ts");
+  const { treeSitterSkeleton } = await jiti.import("../extensions/code-intelligence/skeleton.ts");
   const c = await treeSitterSkeleton(`#include <stdio.h>
 struct Point { int x; int y; };
 static int add(int a, int b) { return a + b; }

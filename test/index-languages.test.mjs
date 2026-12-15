@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 
-const { treeSitterSkeleton } = await jiti.import("../extensions/index/index.ts");
+const { treeSitterSkeleton } = await jiti.import("../extensions/code-intelligence/skeleton.ts");
 
 const cases = [
   ["a.go", `package main\nimport "fmt"\ntype Point struct { X, Y int }\ntype Stringer interface { String() string }\nfunc add(a, b int) int { return a + b }\nfunc (p Point) String() string { return "p" }\nconst Max = 10\nvar Global = 1\n`, ["type", "function", "method", "constant", "variable"]],
@@ -51,7 +51,7 @@ test("tree-sitter outlines markup and config files", async () => {
 });
 
 test("yaml always takes the template-aware extractor", async () => {
-  const { markupSkeleton } = await jiti.import("../extensions/index/index.ts");
+  const { markupSkeleton } = await jiti.import("../extensions/code-intelligence/skeleton.ts");
 
   // Plain YAML still gets an outline, and none of it goes through tree-sitter.
   assert.equal(await treeSitterSkeleton(`a: 1\n`, "/repo/a.yaml"), undefined);

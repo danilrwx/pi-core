@@ -3,8 +3,45 @@ import test from "node:test";
 import { jiti } from "./host.mjs";
 
 const data = await jiti.import("../extensions/usage/data.ts");
-const { renderUsage, renderTabs, renderModelTable, summaryFor } = await jiti.import("../extensions/usage/index.ts");
+const { default: usageExtension, renderUsage, renderTabs, renderModelTable, summaryFor, renderClassifiers } = await jiti.import("../extensions/usage/index.ts");
 const theme = { fg: (_token, text) => text, bold: (text) => text };
+
+test("usage registers all four commands and no model-price status", () => {
+  const commands = [], hooks = [];
+  usageExtension({ registerCommand: name => commands.push(name), on: name => hooks.push(name) });
+  assert.deepEqual(commands.sort(), ["cache", "context", "usage", "warming"]);
+  assert.ok(hooks.includes("cache_warming_decision"));
+  assert.ok(!hooks.includes("model_select"));
+});
+
+test("rates come from the selected model and local registry; unpriced usage is not free", () => {
+  const current = data.summarize([point({ cost: undefined }), point({ model: "other", cost: 0.1 }), point({ model: "missing", cost: 0 })]);
+  const prices = data.modelPrices({
+    model: { provider: "deepseek", id: "deepseek-flash", cost: { input: 0.025, output: 1.1, cacheRead: 0.001, cacheWrite: 0 } },
+    modelRegistry: { find: (_, name) => name === "other" ? { cost: { input: 2, output: 3 } } : undefined },
+  }, current.models);
+  assert.equal(prices.length, 3);
+  const panel = renderUsage({ current, prices }, 110, theme).join("\n");
+  assert.match(panel, /USD per 1M tokens/);
+  assert.match(panel, /in \$0\.025 · out \$1\.1 · cache read \$0\.001 · write unknown/);
+  assert.match(panel, /in \$2 · out \$3/);
+  assert.match(panel, /in unknown · out unknown/);
+  assert.match(panel, /\$0\.100 \+ \?/);
+  assert.match(panel, /Unknown cost for 2 messages/);
+  assert.doesNotMatch(panel, /free|NaN/);
+  for (const total of [undefined, null, 0, -1, NaN, Infinity]) assert.equal(data.costOf({ cost: { total } }), undefined);
+});
+
+test("classifier panel is process-scoped and distinguishes missing costs", () => {
+  assert.match(renderUsage({}, 100, theme, "classifiers").join("\n"), /this process only/);
+  const row = { feature: "wake", model: "multiple", calls: 5, errors: 1, applied: 3, avgMs: 42, savedChars: 20, avoidedWakeups: 2 };
+  const text = renderClassifiers([row, { ...row, model: "small", cost: 0.003 }], 100).join("\n");
+  assert.match(text, /wake · multiple/);
+  assert.match(text, /5 calls · 1 errors · 3 applied · avg 42 ms/);
+  assert.match(text, /20 chars saved · 2 wakeups avoided · cost unknown/);
+  assert.match(text, /cost \$0\.0030/);
+  assert.match(renderClassifiers([], 80).join("\n"), /No classifier calls/);
+});
 
 function point(overrides = {}) {
   return {

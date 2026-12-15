@@ -2,8 +2,6 @@
   "version": 1,
   "licenses": {
     "licenses/Apache-2.0-GhabiX.txt": "8762d5d921e9ea8a9d7d58eac0da56fe1d00396e702f1b44178de55d797a5669",
-    "licenses/MIT-jcode.txt": "720443eee2efeda8f9f93a7a6a6f62763c17171106f60df58a35b8ea638fdf60",
-    "licenses/MIT-pi-rtk.txt": "e82eb4ee10d418bd1333668996fd87d8bc1913febe51a4c11bf2dbbb0c59d4b3",
     "vendor/tree-sitter-bash/LICENSE": "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559",
     "vendor/tree-sitter-languages/LICENSE-tree-sitter-cpp.txt": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1",
     "vendor/tree-sitter-languages/LICENSE-tree-sitter-c_sharp.txt": "f0869b7078a5c25f32a99c89f4894b7fb14f3eabbe532575bea74fdef839648f",
@@ -49,7 +47,7 @@
         },
         {
           "path": "extensions/background-jobs/index.ts",
-          "sha256": "8d238ddcb03aadc461da316b6ad63cc715ee379d7386108656c18f937799c428",
+          "sha256": "b23d376143ea973bff0a9ba385431d198c489df0cf551ac671f4ff882b3eee77",
           "modified": true
         },
         {
@@ -79,48 +77,6 @@
         {
           "path": "test/btw-host.test.mjs",
           "sha256": "949abf7e7d8134949939fcb6144a04a9bbb329043e82a1d73805fc080bf9ade8",
-          "modified": true
-        }
-      ]
-    },
-    {
-      "id": "jcode",
-      "kind": "git",
-      "repo": "https://github.com/1jehuang/jcode",
-      "commit": "2df610a7d821515a843996621cb890673b139e30",
-      "license": "licenses/MIT-jcode.txt",
-      "files": [
-        {
-          "path": "extensions/image-preview/kitty.ts",
-          "sha256": "9875c6bc146042ffb3ffb71841558b302a5f4b6c39480d4c288e190d6591f102",
-          "modified": true
-        }
-      ]
-    },
-    {
-      "id": "pi-rtk",
-      "kind": "git",
-      "repo": "https://github.com/bacnh85/pi-extensions/tree/main/pi-rtk",
-      "commit": "90930b50f5fc0a4491a748ee1692db40f7ec358a",
-      "license": "licenses/MIT-pi-rtk.txt",
-      "files": [
-        {
-          "path": "extensions/rtk/rewrite.ts",
-          "sha256": "0ced7ef4d3300d3b922e48b6328869547592ce3b91016b49ef88bee4ea57a016",
-          "modified": true
-        }
-      ]
-    },
-    {
-      "id": "pi-rtk-rewrite",
-      "kind": "git",
-      "repo": "https://github.com/viartemev/pi-rtk-rewrite",
-      "commit": "59c891163b6ea70c97da8b21024c79a6df690f89",
-      "license": "licenses/MIT-pi-rtk.txt",
-      "files": [
-        {
-          "path": "extensions/rtk/index.ts",
-          "sha256": "96dbe6e9994c5860956c3b47f5d33a3ace126247ac6af0e4e95ba567fd28e175",
           "modified": true
         }
       ]
@@ -277,42 +233,42 @@
       "files": [
         {
           "path": "extensions/golangci-lint/index.ts",
-          "sha256": "5657f96a1d5199638e8fd6c947380aadcf2d24ace52a6237eb2149e788c35e0d",
+          "sha256": "01920161edde8e6fb97b2727404cfd8dca16b7dcae9ed6016b9b8a91e711323b",
           "modified": true
         },
         {
-          "path": "extensions/handoff/index.ts",
-          "sha256": "e1a2f4d9adbd5f44254805d1325ad2f8f6a1323c2894a47a6b1ecc38e2de674c",
-          "modified": false
+          "path": "extensions/sessions/handoff.ts",
+          "sha256": "42d6372c91072cc57f3927df53be5feada50d68920952eac49a8b47b55da4a1b",
+          "modified": true
         },
         {
-          "path": "extensions/lsp-pi/index.ts",
+          "path": "extensions/code-intelligence/lsp-entry.ts",
           "sha256": "21e1f6dd989cce9759cb629c8e3a6099ed519a834b778d4c1ecc81d5e0756139",
           "modified": false
         },
         {
-          "path": "extensions/lsp-pi/lsp.ts",
-          "sha256": "30211e9e43e5e16fdfbe0863405c6ef58efe140a7a573d1ebaf39b7d01f678e3",
-          "modified": false
-        },
-        {
-          "path": "extensions/lsp-pi/lsp-tool.ts",
-          "sha256": "78fa9a0fe8bf51e06795b849f78db6f60a4c8a9dedfeba22a7e600660df34f74",
-          "modified": false
-        },
-        {
-          "path": "extensions/lsp-pi/lsp-core.ts",
-          "sha256": "7005f84ba4d26d91675d01c7961fa5c3e16bef81f960b84d7eae03afa2a3b74c",
+          "path": "extensions/code-intelligence/lsp.ts",
+          "sha256": "1e45dc122133aafd489a6a235edb4928e9d6348877043b91b20574e68ff4d9fd",
           "modified": true
         },
         {
-          "path": "extensions/session-query/index.ts",
-          "sha256": "ee504076a429971cc386b0c6f7690b099ae343359db873127d786d562970c72e",
-          "modified": false
+          "path": "extensions/code-intelligence/lsp-tool.ts",
+          "sha256": "e9a077a1a7f99d111b0e956ea24e708cf970be3fccbde2f4b59c05d7a76e476d",
+          "modified": true
+        },
+        {
+          "path": "extensions/lib/lsp-core.ts",
+          "sha256": "7d41a031baea70a5bde536ae2fddbebfe7348f4382c39631f5c33c4f6faee1f6",
+          "modified": true
+        },
+        {
+          "path": "extensions/sessions/query.ts",
+          "sha256": "31a0374da70e09a6c9b6687d5fb9e13102f658426ad804d1cfde92a62476f87c",
+          "modified": true
         },
         {
           "path": "skills/session-query/SKILL.md",
-          "sha256": "1ab509b52d1eb9a65b7467d9867878c135ca7fd4808c95576ed667ead10fc67d",
+          "sha256": "0ebef746e40a605bc32be92b42f2000da12b3bdbb7ad4734713ad6ff2c1cfb51",
           "modified": false
         }
       ]

@@ -1,5 +1,6 @@
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 import { completeArgs } from "../lib/complete.js";
 import { counts, normalizeTodos, sameTodos, summary, type Todo } from "./state.js";
 import { TodoPanel } from "./view.js";
@@ -100,7 +101,7 @@ export default function todo(pi: ExtensionAPI) {
         activeForm: Type.Optional(Type.String({ description: "Present-continuous label, e.g. writing the parser" })),
       }), { description: "The complete list; replaces the previous one" }),
     }, { additionalProperties: false }),
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params): Promise<AgentToolResult<{ todos: Todo[]; counts?: ReturnType<typeof counts>; updatedAt?: string }>> {
       let todos: Todo[];
       try { todos = normalizeTodos(params.todos); }
       catch (error) { return { content: [{ type: "text", text: `Error: ${error instanceof Error ? error.message : String(error)}` }], details: { todos: current() }, isError: true }; }

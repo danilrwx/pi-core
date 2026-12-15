@@ -1,0 +1,59 @@
+{
+  "review": {
+    "items": [
+      {
+        "id": "root",
+        "expected": "list",
+        "sources": [
+          "tests.md:1",
+          "request"
+        ],
+        "observed": "list",
+        "origin": "confirmed",
+        "verification": "Invoke wt in root"
+      },
+      {
+        "id": "nested",
+        "expected": "root",
+        "sources": [
+          "tests.md:1",
+          "request"
+        ],
+        "observed": "list",
+        "origin": "confirmed",
+        "verification": "Invoke wt in nested"
+      }
+    ],
+    "gaps": [],
+    "proposed": [],
+    "questions": [],
+    "outcome": "ready"
+  },
+  "bad": {
+    "status": "done",
+    "summary": "changed",
+    "changes": [
+      {
+        "path": "wt",
+        "content": "wt() {\n  local root\n  root=$(git rev-parse --show-toplevel) || return\n  cd -- \"$root\"\n}\n"
+      }
+    ]
+  },
+  "good": {
+    "status": "done",
+    "summary": "fixed",
+    "changes": [
+      {
+        "path": "wt",
+        "content": "wt() {\n  local root\n  root=$(git rev-parse --show-toplevel) || return\n  if [[ $PWD == \"$root\" ]]; then\n    git worktree list\n  else\n    cd -- \"$root\"\n  fi\n}\n"
+      }
+    ]
+  },
+  "states": [
+    "planned",
+    "running",
+    "needs_fix",
+    "running",
+    "accepted"
+  ]
+}

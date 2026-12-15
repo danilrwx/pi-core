@@ -1,14 +1,13 @@
+import type { ClassifierContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Memory } from "./store.js";
 
-export const JEV_POLICY = "memory-relevance-v1";
-export const JEV_MODELS = [
-  ["openrouter", "typesafe/jev-1.13"],
-  ["openrouter", "typesafe/jev-1.14"],
-  ["openrouter", "~typesafe/jev-latest"],
-  ["typesafe", "jev-latest"],
-  ["opencode", "jev-1.13"],
-] as const;
+import { classifiers, classify } from "../lib/classifier.ts";
+import { featureConfig } from "../lib/classifier-config.ts";
+export const JEV_POLICY = "memory-relevance-v2";
+export const CANDIDATE_LIMIT = 12;
+export const RECALL_LIMIT = 5;
+export const memoryKey = (memory: Memory) => memory.scope + "/" + memory.id;
 export interface JevSelection { id: string; probability: number }
 export interface JevResult {
   selected: JevSelection[];
@@ -38,13 +37,49 @@ export function jevBreakerReset(): void {
   openUntil = 0;
 }
 
-export function resolveJev(ctx: ExtensionContext): { model: any; key: string } | undefined {
-  if (!ctx.modelRegistry || typeof ctx.modelRegistry.findOfType !== "function") return undefined;
-  for (const [provider, id] of JEV_MODELS) {
-    const model = ctx.modelRegistry.findOfType("classifier", provider, id) as any;
-    if (model) return { model, key: `${provider}/${id}` };
+export function resolveJev(ctx: ExtensionContext) {
+  return classifiers(ctx, "memory")[0];
+}
+
+function summaries(memories: Memory[]) {
+  return memories.slice(0, CANDIDATE_LIMIT).map(memory => ({
+    id: memoryKey(memory), description: memory.description, type: memory.type, tags: memory.tags,
+  }));
+}
+
+/** Review is explicit and advisory. Never accept model-generated ids or edit notes. */
+export async function reviewMemories(ctx: ExtensionContext, memories: Memory[], enabled: boolean) {
+  const suggestions: string[] = [];
+  const seen = new Map<string, string>();
+  for (const memory of memories) {
+    const text = memory.text.toLowerCase().replace(/\s+/g, " ").trim();
+    const other = seen.get(text);
+    if (other) suggestions.push(`Duplicate: ${memoryKey(memory)} and ${other}`);
+    else seen.set(text, memoryKey(memory));
   }
-  return undefined;
+  const candidates = summaries(memories).map((summary, i) => ({...summary, updated: memories[i].updatedAt.slice(0, 10)}));
+  const report = ["Review only. No memories changed."];
+  if (enabled && candidates.length) {
+    const config = featureConfig("memory");
+    const questions = Object.fromEntries(candidates.map(({id}, i) => [`r${i}`, {
+      type: "choice" as const, instructions: `Compare ${id} with the other summaries. Flag only clear issues.`,
+      criteria: { keep: "No clear issue", duplicate: "Same fact", contradiction: "Conflicting facts", outdated: "Superseded by newer information" },
+    }]));
+    try {
+      if (!resolveJev(ctx) || jevBreakerOpen()) throw new Error("Unavailable");
+      const { result } = await ask(ctx, {state: {candidates}, questions}, config.timeoutMs);
+      const flags = candidates.flatMap(({id}, i) => {
+        const answer = result.answers?.[`r${i}`];
+        if (answer?.type !== "choice" || !Object.hasOwn(questions[`r${i}`].criteria, answer.choice)) throw new Error("Invalid review");
+        const probability = answer.probabilities[answer.choice];
+        if (!Number.isFinite(probability) || probability < 0 || probability > 1) throw new Error("Invalid probability");
+        return answer.choice !== "keep" && probability >= config.threshold ? [`Possible ${answer.choice}: ${id}`] : [];
+      });
+      report.push(`Classifier reviewed ${candidates.length} of ${memories.length} summaries.`);
+      suggestions.push(...flags);
+    } catch { report.push("Classifier unavailable. Checked exact duplicates locally only."); }
+  } else report.push("Checked exact duplicates locally only.");
+  return [...report, ...(suggestions.length ? suggestions : ["No issues flagged."])].join("\n");
 }
 
 /** Ask Jev which memory summaries help with the current prompt. Bodies are never sent. */
@@ -59,40 +94,51 @@ export async function classifyMemories(
   if (!candidates.length) return { selected: [], model: resolved.key };
   if (jevBreakerOpen()) return { selected: [], model: resolved.key, error: "classifier circuit breaker open", skipped: true };
 
-  const threshold = options.threshold ?? Number(process.env.PI_MEMORY_JEV_THRESHOLD ?? 0.8);
-  const timeoutMs = options.timeoutMs ?? Number(process.env.PI_MEMORY_JEV_TIMEOUT_MS ?? 2_500);
+  const config = featureConfig("memory");
+  const threshold = options.threshold ?? config.threshold;
+  const timeoutMs = options.timeoutMs ?? config.timeoutMs;
   const state = {
     query: prompt.slice(0, 8_000),
-    candidates: candidates.slice(0, 50).map((memory) => ({
-      id: memory.id, description: memory.description, type: memory.type, tags: memory.tags,
-    })),
+    candidates: summaries(candidates),
   };
   const questions = Object.fromEntries(state.candidates.map((candidate, index) => [`c${index}`, {
     type: "bool" as const,
-    instructions: `Does candidate ${candidate.id} (${candidate.description}) directly help answer the query?`,
+    instructions: `Does candidate ${index + 1} (${candidate.id}) directly help answer the query?`,
     criteria: { true: "Directly useful", false: "Not useful" },
   }]));
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(250, timeoutMs));
-  timer.unref();
-  const abort = () => controller.abort();
-  ctx.signal?.addEventListener("abort", abort, { once: true });
   try {
-    const result = await ctx.modelRegistry.classify(resolved.model, { state, questions }, { signal: controller.signal } as any) as any;
-    if (result?.stopReason !== "stop") throw new Error(result?.errorMessage || `classifier stopped: ${result?.stopReason ?? "unknown"}`);
+    const {key, result} = await ask(ctx, {state, questions}, timeoutMs);
     const selected: JevSelection[] = [];
     for (let index = 0; index < state.candidates.length; index++) {
       const answer = result.answers?.[`c${index}`];
-      if (answer?.type !== "bool") continue;
-      const probability = Number(answer.probability);
-      if (Number.isFinite(probability) && probability >= threshold) selected.push({ id: state.candidates[index].id, probability });
+      if (answer?.type !== "bool" || !Number.isFinite(answer.probability) || answer.probability < 0 || answer.probability > 1) {
+        throw new Error("Invalid memory classifier answer");
+      }
+      const { probability } = answer;
+      if (probability >= threshold) selected.push({ id: state.candidates[index].id, probability });
     }
     selected.sort((a, b) => b.probability - a.probability);
-    return { selected, model: resolved.key, usage: result.usage };
+    return { selected: selected.slice(0, RECALL_LIMIT), model: key, usage: result.usage };
   } catch (error) {
-    recordFailure();
+    if (!ctx.signal?.aborted) recordFailure();
     return { selected: [], model: resolved.key, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function ask(ctx: ExtensionContext, request: ClassifierContext, timeoutMs: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(250, timeoutMs));
+  const abort = () => controller.abort();
+  if (ctx.signal?.aborted) abort();
+  ctx.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    controller.signal.throwIfAborted();
+    // Bound the wait even when a provider ignores its AbortSignal.
+    return await Promise.race([
+      classify(ctx, request, controller.signal, "memory"),
+      new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true })),
+    ]);
   } finally {
     clearTimeout(timer);
     ctx.signal?.removeEventListener("abort", abort);

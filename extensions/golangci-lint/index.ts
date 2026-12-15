@@ -1,7 +1,7 @@
 /**
  * golangci-lint Hook Extension for pi-coding-agent
  *
- * Automatically runs golangci-lint --fix for changed Go modules.
+ * Automatically runs golangci-lint checks for changed Go modules.
  * Collects changed Go modules during agent turns and runs once at the end of the agent response.
  *
  * Usage:
@@ -34,8 +34,8 @@ type GolangciLintAction = "status" | "enable" | "disable";
 
 const COMMAND_ACTIONS: Array<{ value: GolangciLintAction; description: string }> = [
   { value: "status", description: "Show current project/global hook state" },
-  { value: "enable", description: "Enable automatic golangci-lint --fix" },
-  { value: "disable", description: "Disable automatic golangci-lint --fix" },
+  { value: "enable", description: "Enable automatic golangci-lint checks" },
+  { value: "disable", description: "Disable automatic golangci-lint checks" },
 ];
 
 const COMMAND_SCOPES: Array<{ value: GolangciLintScope; description: string }> = [
@@ -240,37 +240,36 @@ export default function (pi: ExtensionAPI) {
     return path.extname(filePath).toLowerCase() === ".go";
   }
 
-  function runGolangciLint(moduleRoot: string, files: Set<string>): { success: boolean; output: string; fixes: string[]; workingDir: string } {
-    const fixes: string[] = [];
+  function runGolangciLint(moduleRoot: string, files: Set<string>): { success: boolean; output: string; workingDir: string } {
 
     try {
       child_process.execFileSync("golangci-lint", ["--version"], { stdio: "ignore", cwd: moduleRoot });
     } catch {
-      return { success: false, output: "golangci-lint not found in PATH", fixes: [], workingDir: moduleRoot };
+      return { success: false, output: "golangci-lint not found in PATH", workingDir: moduleRoot };
     }
 
     if (!fs.existsSync(path.join(moduleRoot, "go.mod"))) {
-      return { success: false, output: "go.mod not found", fixes: [], workingDir: moduleRoot };
+      return { success: false, output: "go.mod not found", workingDir: moduleRoot };
     }
 
-    // --fix only the packages that contain files the agent actually touched,
+    // Check only the packages that contain files the agent actually touched,
     // never the whole module: an unrelated package may have pre-existing
     // findings and must not be rewritten behind the user's back.
-    const dirs = [...new Set([...files].map((file) => path.relative(moduleRoot, path.dirname(file)) || "."))].sort();
-    if (dirs.length === 0) return { success: true, output: "No fixes applied", fixes, workingDir: moduleRoot };
+    const dirs = [...new Set([...files].map((file) => "./" + path.relative(moduleRoot, path.dirname(file))))].sort();
+    if (dirs.length === 0) return { success: true, output: "No findings", workingDir: moduleRoot };
     try {
       const result = child_process.execFileSync(
         "golangci-lint",
-        ["run", "--fix", "--timeout", "5m", ...dirs],
+        ["run", "--fix=false", "--timeout", "5m", ...dirs],
         { cwd: moduleRoot, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024 },
       );
 
-      return { success: true, output: result || "No fixes applied", fixes, workingDir: moduleRoot };
+      return { success: true, output: result || "No findings", workingDir: moduleRoot };
     } catch (error: any) {
       // A non-zero exit means lint findings or a tool error; surface it as
       // failure instead of pretending the run succeeded.
       const output = [error.stdout, error.stderr].filter(Boolean).join("\n").trim();
-      return { success: false, output: output || (error.message as string) || "Unknown error", fixes, workingDir: moduleRoot };
+      return { success: false, output: output || (error.message as string) || "Unknown error", workingDir: moduleRoot };
     }
   }
 
@@ -374,7 +373,7 @@ export default function (pi: ExtensionAPI) {
           continue;
         }
 
-        if (result.output !== "No fixes applied") {
+        if (result.output !== "No findings") {
           outputs.push(`Module: ${relModule}\n${result.output}`);
           continue;
         }
@@ -492,6 +491,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_result", async (event, ctx) => {
     if (!isActive) return;
+    if (event.isError) return;
     if (event.toolName !== "write" && event.toolName !== "edit") return;
 
     const filePath = event.input.path as string;

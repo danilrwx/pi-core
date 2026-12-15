@@ -29,4 +29,4 @@ session_query("/path/to/session.jsonl", "What approach was chosen for authentica
 session_query("/path/to/session.jsonl", "Summarize the key decisions made")
 ```
 
-The tool loads the session and uses an LLM to answer your question based on its contents. Ask specific questions for best results.
+Ask a specific question. Use the parent session or another explicitly approved file. When retrieval is enabled, the answer model can receive selected excerpts with neighboring context. It may request the full branch if the excerpts are insufficient. Set `fullSession: true` for exhaustive questions. Shadow mode and retrieval failures use the full approved branch.

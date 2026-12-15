@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 
-const { default: plugin, readHead } = await jiti.import("../extensions/bash-head-tail/index.ts");
+const { default: plugin, readHead } = await jiti.import("../extensions/output/head-tail.ts");
 
 test("bash head-tail prepends the beginning to a truncated tail", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-head-tail-"));

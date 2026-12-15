@@ -37,8 +37,12 @@ test("memory store isolates projects, dedupes, searches and forgets", async () =
   }
 });
 
-test("memory extension recalls relevant notes into a prompt section and drops it when irrelevant", async () => {
+test("memory extension recalls relevant notes into a prompt section and drops it when irrelevant", async t => {
   const dir = await mkdtemp(join(tmpdir(), "pi-memory-ext-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; });
+  await writeFile(join(dir,'classifier.json'), JSON.stringify({order:['local'],memory:false}));
   const previous = process.env.PI_MEMORY_DIR;
   process.env.PI_MEMORY_DIR = dir;
   try {
@@ -120,7 +124,10 @@ test("explicit remember requests are captured automatically", async () => {
 });
 
 test("Jev recall uses summaries, caches decisions and falls back to keywords on errors", async () => {
+  const before = process.env.PI_CODING_AGENT_DIR;
   const dir = await mkdtemp(join(tmpdir(), "pi-memory-jev-"));
+  process.env.PI_CODING_AGENT_DIR = dir;
+  await writeFile(join(dir,'classifier.json'), JSON.stringify({order:['openrouter'], memory:true}));
   const previous = process.env.PI_MEMORY_DIR;
   process.env.PI_MEMORY_DIR = dir;
   try {
@@ -135,7 +142,8 @@ test("Jev recall uses summaries, caches decisions and falls back to keywords on 
       ui: { notify() {} },
       signal: undefined,
       modelRegistry: {
-        findOfType(_type, provider, id) { return provider === "openrouter" && id === "typesafe/jev-1.13" ? { provider, id } : undefined; },
+        getModelsOfType(_type, provider) { return provider === 'openrouter' ? [{provider,id:'typesafe/jev-1.13'}] : []; },
+        getProviderAuthStatus() { return {configured:true}; },
         async classify(_model, request) {
           calls++;
           const answers = {};
@@ -161,6 +169,7 @@ test("Jev recall uses summaries, caches decisions and falls back to keywords on 
     await handlers.get("before_agent_start")(fallback, broken);
     assert.match(fallback.systemPromptOptions.sections.long_term_memory, /staging cluster/);
   } finally {
+    if (before === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = before;
     if (previous === undefined) delete process.env.PI_MEMORY_DIR; else process.env.PI_MEMORY_DIR = previous;
   }
 });

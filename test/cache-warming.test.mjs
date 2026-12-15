@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 
-const { warmingDecision } = await jiti.import("../extensions/cache-warming/index.ts");
+const { warmingDecision } = await jiti.import("../extensions/usage/warming.ts");
 
 test("cache warming is limited by idle age, budget and expected savings", () => {
   const base = { now: 1_000_000, lastActivity: 999_000, active: false, warmSpent: 0,
@@ -16,7 +16,7 @@ test("cache warming is limited by idle age, budget and expected savings", () => 
 });
 
 test("cache warming env overrides reject invalid numbers", async () => {
-  const { envNumber } = await jiti.import("../extensions/cache-warming/index.ts");
+  const { envNumber } = await jiti.import("../extensions/usage/warming.ts");
   assert.equal(envNumber("X", 30, { X: "10" }), 10);
   assert.equal(envNumber("X", 30, { X: "abc" }), 30);
   assert.equal(envNumber("X", 30, { X: "" }), 30);

@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { classifyShellCommand } from "../permission/shell-ast.js";
+import { classifyShellCommand } from "./shell-ast.js";
 
 /** Internal request/response protocol; the permission extension owns session-only policy. */
 export const SHELL_PERMISSION_EVENT = "pi-core:authorize-shell";
