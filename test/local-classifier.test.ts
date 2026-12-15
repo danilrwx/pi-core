@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { classifierConfig, configPath, localOptions, saveClassifier } from '../extensions/lib/classifier-config.ts';
 import { classifyLocal, localPid, stopLocal } from '../extensions/lib/local-classifier.ts';
 import { localPaths, ensureLocal } from '../extensions/lib/local-install.ts';
+import { benchmark } from '../extensions/classifier/benchmark.ts';
 import register from '../extensions/classifier/index.ts';
 
 function isolate(t: TestContext) {
@@ -110,4 +111,32 @@ test('local first, available Jev next; private data only to opted-in providers',
   assert.deepEqual(available('memory'),['local','flant']);
   await saveClassifier({order:['local'],privateFallback:['flant']});
   assert.deepEqual(available('memory'),['local']);
+});
+
+test('external benchmark requires interactive consent for the exact validation target', async t => {
+  isolate(t);
+  const {binary,model} = localPaths();
+  for (const path of [binary,model]) {
+    mkdirSync(dirname(path),{recursive:true});
+    writeFileSync(path,'fixture');
+  }
+  let prompts = 0, calls = 0;
+  const ctx = {
+    hasUI: false,
+    ui: {notify: assert.fail, confirm: async (_:string, message:string) => {
+      assert.match(message,/120 synthetic validation requests to fixture\/jev-test/);
+      prompts++;
+      return false;
+    }},
+    modelRegistry: {
+      getModelsOfType: () => [{provider:'fixture',id:'jev-test'}],
+      getProviderAuthStatus: () => ({configured:true}),
+      classify: () => { calls++; },
+    },
+  };
+  await benchmark(ctx as any,'fixture/jev-test',100);
+  ctx.hasUI = true;
+  await benchmark(ctx as any,'fixture/jev-test',100);
+  assert.equal(prompts,1);
+  assert.equal(calls,0);
 });

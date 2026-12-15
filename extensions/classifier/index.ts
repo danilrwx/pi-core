@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { benchmark } from './benchmark.ts';
 import { compare } from './compare.ts';
 import { recommendSkills } from './skills.ts';
 import { hasSample, resetSample } from '../lib/classifier-stats.ts';
@@ -12,11 +13,12 @@ export default function classifier(pi: ExtensionAPI) {
   recommendSkills(pi);
   pi.on('session_shutdown', async () => { await stopLocal(); });
   pi.registerCommand('classifier', {
-    description: 'Select a classifier or ordered fallback list: /classifier [status|auto|local|provider/model,...|feature NAME MODE [ORDER]|compare ORDER|validate ORDER]',
+    description: 'Select a classifier or ordered fallback list: /classifier [status|auto|local|provider/model,...|feature NAME MODE [ORDER]|compare ORDER|validate ORDER|benchmark [PROVIDER]]',
     async handler(args, ctx) {
       const config = classifierConfig();
       if (!config) return classifierError(ctx, 'Invalid classifier.json');
       let choice: string | undefined = args.trim();
+      if (/^benchmark(?:\s|$)/.test(choice)) return benchmark(ctx, choice.slice(9).trim(), config.timeoutMs ?? 2500);
       if (/^(compare|validate)(?:\s|$)/.test(choice)) {
         const [action,...rest] = choice.split(/\s+/);
         return compare(ctx, rest.join(' ') || 'local', config.timeoutMs ?? 2500, action === 'validate');
