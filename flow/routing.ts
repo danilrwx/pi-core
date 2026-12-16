@@ -1,4 +1,4 @@
-import { batteryProbe, batteryScores, readBattery } from './battery.ts';
+import { batteryProbe, batteryScores, ordinalQuestion, ordinalQuantile, readBattery } from './battery.ts';
 const criteria = {
   discussion: 'Discuss or explain without inspecting project files.',
   research: 'Read-only investigation of the project.',
@@ -22,6 +22,7 @@ interface Policy {
   shadow_reviewed?: boolean;
   rate_difficulty?: boolean;
   step_battery?: boolean;
+  difficulty_quantile?: 0.8;
   allow_escalation?: boolean;
   confidence_floor?: number;
 }
@@ -39,6 +40,7 @@ interface Audit {
   blocker_confidence: number | null;
   blocker_probabilities: Partial<Record<Blocker, number>>;
   battery?: ReturnType<typeof readBattery> & { scores: ReturnType<typeof batteryScores> };
+  ordinal?: { quantile: 0.8; level: number; eligible: boolean };
   proposed_difficulty?: number;
   difficulty?: number | null;
   latency_ms: number;
@@ -49,14 +51,15 @@ type Result = [intent: string, log: Audit];
 interface RawAnswer { choice?: unknown; confidence?: unknown; probabilities?: unknown }
 interface Decision {
   classifier?: string;
-  answers: { intent: RawAnswer; blocker: RawAnswer; difficulty?: { score?: unknown; confidence?: unknown } };
+  answers: { intent: RawAnswer; blocker: RawAnswer; ordinal?: Parameters<typeof ordinalQuantile>[0]; difficulty?: { score?: unknown; confidence?: unknown } };
   usage?: Record<string, unknown>;
 }
 
 interface Limits { mode: 'off' | 'shadow' | 'on'; threshold: number; timeoutMs: number }
 
-export function routeQuestions(rate: boolean) {
+export function routeQuestions(rate: boolean, ordinal = false) {
   return {
+    ...(ordinal ? {ordinal:ordinalQuestion()} : {}),
     ...(rate ? { difficulty: {
       type: 'score' as const, instructions: 'Rate the difficulty of the task.',
       criteria: ['Direct lookup', 'Routine work', 'Coordinated changes', 'Expert analysis'],
@@ -141,6 +144,10 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
     return keep('invalid_hint');
   }
   if (!probability(floor)) return keep('invalid_floor');
+  const quantile = policy.difficulty_quantile;
+  if (quantile !== undefined && (quantile !== 0.8 || policy.rate_difficulty === true || policy.step_battery === true || !process.send)) {
+    return keep('invalid_quantile_policy');
+  }
   const key = process.env.JEV_API_KEY ?? '';
   if (!process.send && (!key || !process.env.JEV_URL || !process.env.JEV_MODEL)) return keep('missing_key');
 
@@ -150,7 +157,7 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
   // Only the Pi adapter normalizes binary decisions. Never feed an experimental
   // question set into apply, or replace a requested legacy difficulty score.
   const observe = !!process.send && mode === 'shadow' && policy.step_battery === true && policy.rate_difficulty !== true;
-  const questions = observe ? {...routeQuestions(false), ...batteryProbe(hint).questions} : routeQuestions(policy.rate_difficulty === true);
+  const questions = observe ? {...routeQuestions(false), ...batteryProbe(hint).questions} : routeQuestions(policy.rate_difficulty === true, quantile !== undefined);
   try {
     const escalationFloor = mode === 'apply' && shadow_reviewed === true && policy.allow_escalation === true
       ? Math.max(floor, limits?.threshold ?? 0) : undefined;
@@ -167,6 +174,14 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
     if (observe) {
       const signals = answers as unknown as Parameters<typeof readBattery>[0];
       log.battery = {...readBattery(signals,hint), scores:batteryScores(signals,hint)};
+    }
+    if (quantile !== undefined) {
+      if (!answers.ordinal) return keep('invalid_response');
+      const level = ordinalQuantile(answers.ordinal, quantile);
+      // Only trust the model key supplied by the Pi host, never a provider answer.
+      const eligible = /^(?!local\/|llama\.cpp\/)[^/]+\/(?:[^/]+\/)*jev(?:-[^/]+)?$/.test(log.classifier ?? '');
+      log.ordinal = {quantile, level, eligible};
+      if (eligible) log.proposed_difficulty = level * 0.75;
     }
     const score = answers.difficulty?.score;
     if (policy.rate_difficulty === true && typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 3) {
@@ -195,7 +210,8 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
   if (log.confidence === null || log.blocker_confidence === null
       || Math.min(log.confidence, log.blocker_confidence) < threshold) return keep('low_confidence');
   log.blocker = log.proposed_blocker;
-  const allowScore = !limits || (probability(scoreConfidence) && scoreConfidence >= threshold);
+  // A quantile uses the entire distribution, not the winning class margin.
+  const allowScore = log.ordinal?.eligible || !limits || (probability(scoreConfidence) && scoreConfidence >= threshold);
   log.difficulty = allowScore ? log.proposed_difficulty ?? null : null;
   if (log.blocker === 'user_decision') return keep('user_decision');
   if (!readOnly.has(intent) || !readOnly.has(log.proposed)) return keep('restricted_intent');

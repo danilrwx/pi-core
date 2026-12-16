@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ClassifierContext, ClassifierResult, Usage } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { ordinalQuantile } from '../../flow/battery.ts';
 import { routeQuestions } from '../../flow/routing.ts';
 import { classifiers, classify, probeClassifier } from '../lib/classifier.ts';
 import { classifierConfig, featureConfig, preview } from '../lib/classifier-config.ts';
@@ -15,6 +16,10 @@ function confidence(request: ClassifierContext, result: ClassifierResult) {
   let minimum = 1;
   for (const [key, question] of Object.entries(request.questions)) {
     const answer = result.answers?.[key];
+    if (key === 'ordinal') {
+      try { ordinalQuantile(answer, 0.8); } catch { return; }
+      continue;
+    }
     if (question.type === 'score') {
       if (answer?.type !== 'score' || !Number.isFinite(answer.score) || answer.score < 0 ||
           answer.score > question.criteria.length - 1 || !probability(answer.confidence)) return;
@@ -50,9 +55,9 @@ export async function classifyRoute(ctx: ExtensionContext, request: ClassifierCo
   const root = classifierConfig();
   const config = featureConfig('orchestrator', root);
   const hint = request?.state?.public_hint;
-  if (config.mode === 'off' || !probability(threshold) || typeof hint !== 'string' || !hint.trim() ||
+  if ((request?.questions?.ordinal && request.questions.difficulty) || config.mode === 'off' || !probability(threshold) || typeof hint !== 'string' || !hint.trim() ||
       hint.length > 4000 || [...hint].length > 2000 || !isDeepStrictEqual(request, {
-        state: { public_hint: hint }, questions: routeQuestions(!!request.questions?.difficulty),
+        state: { public_hint: hint }, questions: routeQuestions(!!request.questions?.difficulty, !!request.questions?.ordinal),
       })) throw new Error('Invalid orchestrator route request');
 
   // classify() records its own sample. Do not let that warm-up promote this call.

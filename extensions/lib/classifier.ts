@@ -1,3 +1,4 @@
+import { ordinalQuantile } from '../../flow/battery.ts';
 import type { ClassifierResult, ClassifierContext, ClassifierModel, ClassifierApi } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
@@ -81,7 +82,7 @@ export async function classify(ctx: ExtensionContext, request: ClassifierContext
 // Only the managed Unix-socket worker may receive the user's skill query.
 // A registered model, even one named "local", must never see this request.
 export function classifyLocalSkills(ctx: ExtensionContext, request: ClassifierContext, signal: AbortSignal) {
-  const targets = classifiers(ctx, 'skills', 'local').filter(t => t.local);
+  const targets = classifiers(ctx, 'skills').filter(t => t.local);
   return run(ctx, request, signal, targets, 'skills');
 }
 
@@ -102,7 +103,11 @@ async function run(ctx: ExtensionContext, request: ClassifierContext, signal: Ab
     function record(result?: ClassifierResult) {
       if (!feature) return;
       const cost = result?.usage?.cost;
-      const ok = result?.stopReason === 'stop' && complete(request,result);
+      let ok = result?.stopReason === 'stop' && complete(request,result);
+      // A malformed ordinal distribution cannot satisfy automatic shadow warm-up.
+      if (ok && feature === 'orchestrator' && request.questions.ordinal) {
+        try { ordinalQuantile(result!.answers.ordinal, 0.8); } catch { ok = false; }
+      }
       if (ok && shadow && !signal.aborted) observed(feature,shadow);
       measured(feature, key, performance.now()-start, ok, cost?.totalFromProvider ? cost.total : undefined);
       recorded = true;

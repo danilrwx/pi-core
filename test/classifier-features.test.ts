@@ -216,3 +216,48 @@ test('short technical terms, bounded local queries and valid choices only',()=>{
   assert.equal(new Set(skillCases.map(([q])=>q)).size,99);
   assert.equal(skillCases.filter(([,label])=>!label).length,30);
 });
+
+test('one exact classifier is shared across features; aliases never fall back or expand privacy consent',async t=>{
+  isolate(t);
+  const {features}=await import('../extensions/lib/classifier-config.ts');
+  const {classifiers}=await import('../extensions/lib/classifier.ts');
+  const jev={provider:'primary',id:'typesafe/jev-1.13'};
+  const flash={provider:'cpu',id:'SupersonicLabs/Julia-2-Flash'};
+  const registry=[{provider:'backup',id:'typesafe/jev-1.14'},jev,{provider:'cpu',id:'pplx-decider-flash-latest'}];
+  const messages:string[]=[],calls:string[]=[];
+  const commands:any={};
+  register({on(){},registerCommand:(n:string,c:unknown)=>commands[n]=c} as any);
+  const ctx:any={ui:{notify:(text:string)=>messages.push(text)},modelRegistry:{
+    getModelsOfType:(_:string,p?:string)=>registry.filter(m=>!p || p===m.provider),
+    getProviderAuthStatus:()=>({configured:true}),
+    classify:async(m:typeof jev,_:unknown,opts:any)=>{calls.push(m.id);opts.onResponse({status:402});return {stopReason:'error'};},
+  }};
+  const run=(s:string)=>commands.classifier.handler(s,ctx);
+  await saveClassifier({order:['primary'],privateFallback:['primary'],features:{
+    output:{mode:'shadow',order:['local']},orchestrator:{mode:'auto',order:['local','backup']},
+  }});
+  await run('jev');
+  const pinned=classifierConfig();
+  assert.deepEqual(pinned?.order,['primary/typesafe/jev-1.13']);
+  for(const name of features) assert.deepEqual(classifiers(ctx,name).map(t=>t.key),pinned?.order);
+  await assert.rejects(classify(ctx,{state:{},questions:{}},AbortSignal.timeout(1000),'background'));
+  assert.deepEqual(calls,[jev.id]);
+  await run('feature output shadow backup');
+  await run('flash');
+  assert.match(messages.at(-1)!,/Julia-2 Flash.*unchanged/);
+  assert.deepEqual(classifierConfig(),pinned);
+  registry.push(flash);
+  await run('flash');
+  const id='cpu/SupersonicLabs/Julia-2-Flash';
+  assert.deepEqual(classifierConfig()?.order,[id]);
+  for(const name of ['sessions','memory','skills'] as const) {
+    assert.equal(featureConfig(name).mode,'off');
+    assert.deepEqual(classifiers(ctx,name),[]);
+    await run(`feature ${name} shadow ${id}`);
+  }
+  for(const name of features) assert.deepEqual(classifiers(ctx,name).map(t=>t.key),[id]);
+  registry.pop();
+  for(const name of features) assert.deepEqual(classifiers(ctx,name),[]);
+  await run('auto');
+  assert.deepEqual(featureConfig('output').order,['local']);
+});

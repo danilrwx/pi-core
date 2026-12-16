@@ -92,6 +92,13 @@ export async function saveClassifier(config: ClassifierConfig) {
   } finally { await unlink(temp).catch(() => {}); }
 }
 
+// A single exact ID pins the same registered model for all live features.
+// Bare provider names and ordered lists retain legacy routing semantics.
+export function pinnedModel(config: ClassifierConfig | undefined) {
+  const id = config?.order[0];
+  return config?.order.length === 1 && id?.includes('/') ? id : undefined;
+}
+
 export function featureConfig(name: Feature, config = classifierConfig()): Required<FeatureOptions> {
   const entry = config?.features?.[name];
   const options = typeof entry === 'string' ? {mode:entry} : entry;
@@ -99,9 +106,19 @@ export function featureConfig(name: Feature, config = classifierConfig()): Requi
   // A global provider change alone must not export memory or session excerpts.
   const privateOrder = ['local', ...(config?.order ?? []).filter(item => item !== 'local' && config?.privateFallback?.includes(item))];
   const localOnly = name === 'sessions' || name === 'skills' || (name === 'memory' && (entry !== undefined || config?.memory !== true));
+  let order = !config ? [] : options?.order ?? (localOnly ? privateOrder : config.order);
+  const pinned = pinnedModel(config);
+  if (pinned) {
+    const [provider, ...parts] = pinned.split('/');
+    const allowed = options?.order ?? config?.privateFallback ?? [];
+    const sensitive = name === 'sessions' || name === 'skills' || name === 'memory';
+    // Bare provider consent only covers its Jev route, not every model in a registry.
+    const jev = provider !== 'local' && provider !== 'llama.cpp' && /(?:^|\/)~?jev(?:-|$)/i.test(parts.join('/'));
+    order = !sensitive || allowed.includes(pinned) || (jev && allowed.includes(provider)) ? [pinned] : [];
+  }
   return {
-    mode: config ? options?.mode ?? legacy ?? 'auto' : 'off',
-    order: !config ? [] : options?.order ?? (localOnly ? privateOrder : config.order),
+    mode: config && order.length ? options?.mode ?? legacy ?? 'auto' : 'off',
+    order,
     threshold: options?.threshold ?? config?.threshold ?? 0.8,
     timeoutMs: options?.timeoutMs ?? config?.timeoutMs ?? 2500,
   };

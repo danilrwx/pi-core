@@ -184,3 +184,21 @@ test('policy revocation while local is running blocks disclosure; caller deadlin
   await assert.rejects(f.run(request(), AbortSignal.timeout(30)), { name: 'TimeoutError' });
   assert.deepEqual(f.calls, ['worker', 'worker', 'demo']);
 });
+
+test('ordinal uncertainty alone never escalates and invalid mass cannot authorize a second call', async t=>{
+  const f=fixture(t);
+  f.configure();
+  const body={...request(),questions:routeQuestions(false,true)};
+  const rated=(intent:number,expert=0.25)=>({...response(),answers:{...response(intent).answers,
+    ordinal:{type:'choice',choice:'medium',confidence:0.1,probabilities:{trivial:0,easy:0,medium:0.55,hard:0.2,expert}}}});
+  f.replies.local=()=>rated(1);
+  await f.run(body);
+  f.replies.local=()=>rated(0.5,1);
+  await f.run(body);
+  assert.deepEqual(f.calls,['worker','worker']);
+  f.replies.local=()=>rated(0.5);
+  f.replies.remote=()=>rated(1);
+  assert.equal((await f.run(body)).key,'demo/typesafe/jev-test');
+  await assert.rejects(f.run({...body,questions:routeQuestions(true,true)}));
+  assert.deepEqual(f.calls,['worker','worker','worker','demo']);
+});

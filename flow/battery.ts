@@ -36,12 +36,16 @@ export function batteryQuestions() {
   } satisfies ClassifierContext['questions'];
 }
 
+export function ordinalQuestion() {
+  return {type:'choice' as const, instructions:'Which level of engineering difficulty fits the task?',
+    criteria:Object.fromEntries(levels.map((key,i)=>[key,rubric[i]]))};
+}
+
 // The Pi score codec does not expose a probability vector. Use a separate ordinal
 // choice distribution for the experimental mean and quantile, not score.confidence.
 export function batteryProbe(public_hint:string): ClassifierContext {
   return {state:{public_hint},questions:{...batteryQuestions(),
-    ordinal:{type:'choice', instructions:'Which level of engineering difficulty fits the task?',
-      criteria:Object.fromEntries(levels.map((key,i)=>[key,rubric[i]]))},
+    ordinal:ordinalQuestion(),
     rated:{type:'score', instructions:'Rate the engineering difficulty of the task.', criteria:[...rubric]},
   }};
 }

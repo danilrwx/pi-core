@@ -605,3 +605,51 @@ test('classifier command saves JSON, preserves options and never falls back from
   assert.deepEqual(classifiers(ctx),[]);
   assert.equal(readFileSync(configPath(),'utf8'),'{broken');
 });
+
+test('reviewed Jev quantile raises only the child tier; other classifiers and invalid predictions keep the local floor', async t => {
+  const {cwd} = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'ordinal-'));
+  const {saveClassifier} = await import('../extensions/lib/classifier-config.ts');
+  const ctx = await context(cwd);
+  let id = '~typesafe/jev-latest', confidence = 0.99, invalid = false;
+  const bodies:object[] = [];
+  t.mock.method(ctx.modelRegistry,'getModelsOfType',(_type:string,provider:string)=>[{provider,id}]);
+  t.mock.method(ctx.modelRegistry,'getProviderAuthStatus',()=>({configured:true}));
+  t.mock.method(ctx.modelRegistry,'classify',async (_model:unknown, body:{state:object;questions:object})=>{
+    bodies.push(body.state);
+    assert.deepEqual(Object.keys(body.questions).sort(),['blocker','intent','ordinal']);
+    return {stopReason:'stop',answers:{intent:{type:'choice',choice:'research',confidence},
+      blocker:{type:'choice',choice:'none',confidence:1},ordinal:{type:'choice',choice:'medium',confidence:0.1,
+        probabilities:{trivial:0,easy:0,medium:0.55,hard:0.2,expert:invalid?1:0.25}}}};
+  });
+  t.mock.method(globalThis,'fetch',async()=>response(JSON.stringify({conclusion:'ok',sources:['wt'],unknown:[]})));
+  async function check(plan:string,overrides:object={},risk_review=false) {
+    await saveClassifier({order:[`demo/${id}`],features:{orchestrator:'on'}});
+    const jev={mode:'apply',shadow_reviewed:true,allow_public_hint:true,difficulty_quantile:0.8,...overrides};
+    writeFileSync(join(home,`${plan}.json`),JSON.stringify({cwd,intent:'research',ambiguous:true,public_hint:'inspect',
+      request:'private',bounds:'wt',stop:'definition',files:{wt:'example'},jev,risk_review}));
+    const {details}=await tool().execute('id',{plan},undefined,undefined,ctx);
+    const {routing}=JSON.parse(readFileSync(join(home,`${plan}.run.json`),'utf8'));
+    return {routing,model:details.last_model.model};
+  }
+  const shadow=await check('preview',{mode:'shadow'});
+  assert.equal(shadow.model,'managed-mock/regular');
+  assert.equal(shadow.routing.proposed_difficulty,3);
+  assert.equal((await check('unreviewed',{shadow_reviewed:false})).routing.fallback,'shadow_required');
+  const active=await check('reviewed');
+  assert.deepEqual(active.routing.ordinal,{level:4,quantile:0.8,eligible:true});
+  assert.equal(active.model,'managed-mock/expert');
+  assert.equal(ctx.model.id,'fake');
+  confidence=0.4;
+  assert.equal((await check('uncertain')).model,'managed-mock/regular');
+  confidence=1; invalid=true;
+  assert.equal((await check('malformed')).routing.fallback,'invalid_response');
+  invalid=false; id='other';
+  const other=await check('other');
+  assert.equal(other.routing.ordinal.eligible,false);
+  assert.equal(other.model,'managed-mock/regular');
+  assert.equal((await check('risk',{},true)).model,'managed-mock/expert');
+  assert.equal((await check('conflict',{rate_difficulty:true})).routing.fallback,'invalid_quantile_policy');
+  assert.deepEqual(bodies,Array(7).fill({public_hint:'inspect'}));
+});
