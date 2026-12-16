@@ -861,7 +861,8 @@ test('delegate refuses stale, failed and oversized attachments and unsafe graphs
     ...ctx,sessionManager:{...ctx.sessionManager,getBranch:()=>messages.map(message=>({type:'message',message}))},
   });
   const fetch = t.mock.method(globalThis,'fetch',async()=>{throw new Error('unexpected dispatch')});
-  for (const messages of [[call,result,{role:'user'}], [call,result,call,{...result,isError:true}],
+  await assert.rejects(run([call,result,{role:'user'}]),/bash result 1 since the latest user message.*No agents started.*source:.*base,head.*source:.*mr:IID/);
+  for (const messages of [[call,result,call,{...result,isError:true}],
     [call,{...result,content:[{type:'text',text:'a'.repeat(65537)}]}], [call,{...result,toolCallId:'other'}]]) {
     await assert.rejects(run(messages),/bash result/);
   }

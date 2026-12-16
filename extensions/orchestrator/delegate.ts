@@ -17,7 +17,7 @@ export const delegation = Type.Object({
     description:'Narrow repository-relative files or directories for read-only access to committed code only. Never include secrets or unrelated paths.'})),
   revision: Type.Optional(Type.String({pattern:'^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$',description:'Full local commit for paths; defaults to HEAD. For MR code use the verified MR head SHA, not an unrelated checkout.'})),
   commands: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 2048 }), {
-    maxItems: 4, uniqueItems: true, description: 'Exact bash commands already completed for this user request, e.g. glab mr diff 969. Attach their text outputs without rerunning them.',
+    maxItems: 4, uniqueItems: true, description: 'Exact successful bash commands since the latest user message only. For a diff from an earlier turn omit commands and use source instead.',
   })),
   tasks: Type.Array(Type.Object({
     id: short,
@@ -80,11 +80,16 @@ function attachments(ctx: ExtensionContext, commands: string[]) {
     }
   }
   for (const [i, command] of commands.entries()) {
+    if (!selected.has(command)) {
+      const hint = /^glab mr diff [1-9]\d*$/.test(command)
+        ? ' For this MR use source:{base,head} with verified local commits or source:{mr:IID} with confirmation. For code alone use paths and revision.' : '';
+      throw new Error(`No matching bash result ${i+1} since the latest user message. No agents started. Omit the missing command.${hint}`);
+    }
     const output = selected.get(command);
     let text: string | undefined;
     try { if (output) text = completeOutput(output); } catch { /* Missing or unverifiable log: never substitute the preview. */ }
     if (!text?.trim() || /[\0\p{Cs}]/u.test(text)) {
-      throw new Error(`Missing, failed, incomplete or oversized bash result ${i+1}. Provide a complete, focused excerpt or scoped repository paths instead.`);
+      throw new Error(`Failed, incomplete or oversized bash result ${i+1}. Provide a complete, focused excerpt or scoped repository paths instead.`);
     }
     files[`result-${i+1}.txt`] = text;
   }
