@@ -31,6 +31,7 @@ export interface ExecutorReply {
 export const efforts = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = typeof efforts[number];
 export interface Plan {
+  parallel?: boolean;
   task_profile?: Parameters<typeof assess>[0]['plan']['task_profile'];
   effort?: Effort;
   cwd: string;
@@ -58,6 +59,7 @@ export type Selection = Assessment & Partial<Omit<Choice, 'id'>> & {
   model: string | null; fallback: string | null; estimated_usd?: number | null; effort?: Effort;
 };
 export interface Metric {
+  model?: string | null;
   role: string;
   cost: number | null;
   uncached_input?: number | null;

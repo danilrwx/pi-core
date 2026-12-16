@@ -16,7 +16,7 @@ import { efforts, type Effort } from './types.ts';
 import type { EventType, ExternalRun, Identity, Metric, Plan, Role, Run, Selection } from './types.ts';
 import type { Fetch } from './sources.ts';
 
-type Request = {plan: string; token?: string; reply?: string; usage?: Record<string, unknown> & {model?: string; fallback?: string; effort?: Effort}};
+type Request = {plan: string; teamStop?: {state:'blocked'|'needs_decision'; reason:string}; children?: {role:string; usage:Record<string, unknown>}[]; token?: string; reply?: string; usage?: Record<string, unknown> & {model?: string; fallback?: string; effort?: Effort}};
 type ExternalId = ExternalRun['external_id'];
 type Service = Partial<Record<'start' | 'lookup', (record: ExternalRun, deadline: number) => ExternalId | Promise<ExternalId>>>;
 type Summary = Identity & Pick<Run, 'state' | 'intent' | 'questions' | 'external_run_refs' | 'evidence_refs' | 'result' | 'reason' | 'delta' | 'unknown' | 'last_model'> & {
@@ -64,6 +64,7 @@ function archive({history, ...previous}: Run) {
 }
 
 async function begin(plan: Plan, old?: Run): Promise<Run> {
+  ensure(plan.parallel === undefined || typeof plan.parallel === 'boolean', 'invalid parallel mode');
   ensure(plan.effort === undefined || efforts.includes(plan.effort), 'invalid effort');
   const catalog = process.env.FLOW_CATALOG ? JSON.parse(process.env.FLOW_CATALOG) : undefined;
   const ladder = ladderFor(plan, catalog, old?.ladder);
@@ -126,7 +127,11 @@ function stageFor(s: Run) {
   const choice = pickModel(s.ladder, complexity.difficulty);
   s.pending = {token, key:identity(s), role, complexity, choice, started:now()};
   const target = choice.billing === 'subscription' ? {subscription_model:choice.id} : {provider:choice.provider, provider_model:choice.id || undefined};
-  return {token, role, tier:complexity.tier, difficulty:complexity.difficulty, effort:plan.effort,
+  // Only an already approved executor stage can delegate its write scope.
+  const split = plan.parallel ?? (contract ? contract.requirements.length >= 3 || contract.scope.write.length >= 2 : Object.keys(files).length >= 4);
+  const team = split ? {files, ladder:s.ladder, write:role === 'executor' ? contract!.scope.write : [],
+    brief: JSON.stringify({...context, tools:undefined, files:Object.keys(files)})} : undefined;
+  return {token, role, team, tier:complexity.tier, difficulty:complexity.difficulty, effort:plan.effort,
     ...target, prompt, seconds:Math.max(1, Math.floor(s.deadline-now()))};
 }
 
@@ -142,6 +147,14 @@ function receive(s: Run, request: Request): Run {
   }
   const usage = metric(p.role, {seconds:now()-p.started, ...request.usage});
   selection.estimated_usd = estimateUsd(selection.usd_per_million, usage);
+  for (const {role, usage} of request.children ?? []) {
+    s.metrics.push({...metric(role, usage), model:typeof usage.model === 'string' ? usage.model : null});
+  }
+  if (request.teamStop) {
+    const {state, reason} = request.teamStop;
+    ensure(state === 'blocked' || state === 'needs_decision', 'invalid team stop');
+    return {...s, pending:null, state, reason, questions:state === 'needs_decision' ? [reason] : []};
+  }
   s.metrics.push({...usage, ...selection});
   s.last_model = {role:p.role, ...selection};
   s.pending = null;
@@ -163,7 +176,7 @@ export function summary(s: Run): Summary {
   }
   if (s.pending) result.outstanding_role = s.pending.role;
   const review = s.reviews.at(-1);
-  if (review) Object.assign(result, {questions:review.questions.slice(0,1), gaps:review.gaps.slice(0,3)});
+  if (review && !s.questions.length) Object.assign(result, {questions:review.questions.slice(0,1), gaps:review.gaps.slice(0,3)});
   if (s.state === 'planned') result.approval = digest([identity(s), s.contract, s.reviews]);
   const {contract} = s;
   if (contract) {

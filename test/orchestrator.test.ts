@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -14,7 +14,7 @@ type ControllerCall = { plan: string; token?: string; reply?: string; usage?: { 
 type Commands = Record<string, { handler(args: string, ctx: object): Promise<void> }>;
 type TestTool = {
   name: string;
-  execute(id: string, params: { plan: unknown }, signal: AbortSignal | undefined, update: undefined, ctx: object):
+  execute(id: string, params: { plan: unknown }, signal: AbortSignal | undefined, update: undefined | ((event: {details: object}) => void), ctx: object):
     Promise<{ details: Record<string, any> }>;
 };
 
@@ -59,9 +59,9 @@ console.log(plan === "invalid" ? "private invalid JSON" : JSON.stringify(result)
   return { cwd, path, calls: (): ControllerCall[] => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [] };
 }
 
-function tool(commands: Commands = {}, events?: object) {
+function tool(commands: Commands = {}, events?: object, appendUsage?: (entry:any)=>void) {
   const tools: TestTool[] = [];
-  orchestrator({ events, registerCommand: (name, command) => commands[name] = command, registerTool: t => tools.push(t) });
+  orchestrator({ events, appendUsage, registerCommand: (name, command) => commands[name] = command, registerTool: t => tools.push(t) });
   assert.ok(tools.length <= 1);
   return tools[0];
 }
@@ -81,10 +81,12 @@ function response(text: string | null, name?: string | null, args?: object) {
   return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
 }
 
-test("opt-in only; bad plans and controller failures cannot leak controller output", async t => {
+test("built in by default; bad plans and controller failures cannot leak controller output", async t => {
   const { cwd, path, calls } = fixture(t);
   delete process.env.MANAGED_FLOW;
-  assert.equal(tool(), undefined);
+  const commands: Commands = {};
+  assert.equal(tool(commands).name, "orchestrate");
+  assert.ok(commands["flow-preset"]);
   for (const value of ["controller.ts", join(cwd, "AGENTS.md"), join(cwd, "missing/controller.ts")]) {
     process.env.MANAGED_FLOW = value;
     assert.equal(tool(), undefined);
@@ -92,7 +94,7 @@ test("opt-in only; bad plans and controller failures cannot leak controller outp
   process.env.MANAGED_FLOW = path;
   const { execute, name } = tool();
   assert.equal(name, "orchestrate");
-  for (const plan of ["", "../plan", "x;id", "a b", "a\n", 123]) {
+  for (const plan of ["", "../plan", "x;id", "a b", "a\n", "a".repeat(81), 123]) {
     await assert.rejects(execute("id", { plan }, undefined, undefined, { cwd }), /Invalid orchestrator plan/);
   }
   assert.deepEqual(calls(), []);
@@ -153,6 +155,12 @@ test("real Pi entry: ordinary chat and task run normally, stages see no parent s
     assert.deepEqual(usage, { uncached_input: 7, cached_input: 4, cache_write: 0, output: 3, cost: 0.000015, window_growth: 0 });
     assert.deepEqual(post, { plan: first.plan, token: `secret-${i+1}`, reply: `answer ${i+1}`, usage: post.usage });
   }
+  const records = session.sessionManager.getBranch().filter(entry => entry.type === 'usage' && entry.kind === 'pi-core:agent:v1');
+  assert.equal(records.length,2);
+  assert.equal(records[0].usage.cacheRead,4);
+  assert.equal(JSON.parse(records[0].note).role,'worker');
+  assert.doesNotMatch(JSON.stringify(records),/secret-|answer [12]|stage [12]|PARENT/);
+  assert.equal(session.getSessionStats().tokens.input,7*(parent.length+2));
   const result = session.messages.find(m => m.role === "toolResult" && m.toolName === "orchestrate");
   assert.deepEqual(result.details, { count: 2 });
   assert.deepEqual(result.content, [{ type: "text", text: '{"count":2}' }]);
@@ -182,10 +190,12 @@ test("a child cannot write even if the provider requests the tool", async t => {
   assert.equal(existsSync(path), false);
 });
 
-test("actual controller: research plan reaches researched", async t => {
-  const { cwd } = fixture(t);
-  process.env.MANAGED_FLOW = controller;
-  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, "private-"));
+test("bundled controller: research runs without environment overrides and reports progress", async t => {
+  const { cwd, calls } = fixture(t);
+  delete process.env.MANAGED_FLOW;
+  delete process.env.FLOW_HOME;
+  const home = join(sdk.getAgentDir(), "flow");
+  mkdirSync(home, {recursive:true, mode:0o700});
   writeFileSync(join(home, "demo.json"), JSON.stringify({ cwd, intent: "research", request: "What?",
     bounds: "wt", stop: "definition", files: { wt: "example" } }));
   const ctx = await context(cwd);
@@ -194,7 +204,10 @@ test("actual controller: research plan reaches researched", async t => {
     requests.push(JSON.parse(String(init?.body)));
     return response(JSON.stringify({ conclusion: "ok", sources: ["wt"], unknown: [] }));
   });
-  const { details } = await tool().execute("id", { plan: "demo" }, undefined, undefined, ctx);
+  const progress: object[] = [];
+  const { details } = await tool().execute("id", { plan: "demo" }, undefined, event => progress.push(event.details), ctx);
+  assert.deepEqual(progress, [{plan:'demo', state:'research', role:'research', tier:'weak'}]);
+  assert.deepEqual(calls(), [], 'never use a controller from the working directory');
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].tools ?? [], []);
   assert.match(JSON.stringify(requests[0].messages), /example/);
@@ -355,6 +368,7 @@ test("Provider chooses the middle of a five-model ladder, with prices from the c
     return response(JSON.stringify(JSON.parse(readFileSync(join(data, "sequence.json"), "utf8")).review));
   });
   const events = { emit(name: string, query: { provider:string; catalog?:unknown }) {
+    if(name==='pi-core:flow-progress') return;
     assert.equal(name, "flow:presets");
     assert.equal(query.provider, "demo");
     query.catalog = { provider:"demo", ladders:{ custom:
@@ -668,4 +682,111 @@ test('reviewed Jev quantile raises only the child tier; unavailable Jev and inva
   assert.equal((await check('risk',{},true)).model,'managed-mock/expert');
   assert.equal((await check('conflict',{rate_difficulty:true})).routing.fallback,'invalid_quantile_policy');
   assert.deepEqual(bodies,Array(8).fill({public_hint:'inspect'}));
+});
+
+function task(id:string, role:string, dependsOn:string[] = [], write:string[] = []) {
+  return {id,role,dependsOn,write,goal:'inspect '+id};
+}
+
+test('automatic research split runs three real SDK sessions, then joins their findings', async t => {
+  const {cwd} = fixture(t);
+  delete process.env.MANAGED_FLOW;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd,'team-'));
+  writeFileSync(join(home,'demo.json'), JSON.stringify({cwd,intent:'research',request:'Inspect the repository',
+    bounds:'snapshot',stop:'sources found',files:{a:'sample',b:'other',c:'third',d:'fourth'}}));
+  const ctx = await context(cwd);
+  const ids = ['A','B','C'];
+  const tasks = [...ids.map(id => task(id,'explorer')),task('D','reviewer',ids)];
+  const seen:string[] = [];
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => release = resolve);
+  const timer = setTimeout(release,3000);
+  t.after(()=>clearTimeout(timer));
+  let parallel = false;
+  t.mock.method(globalThis,'fetch',async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    const messages = JSON.stringify(body.messages);
+    if (messages.includes('role is planner')) return response(JSON.stringify(tasks));
+    if (messages.includes('role is research')) {
+      assert.match(messages,/finding D/);
+      return response(JSON.stringify({conclusion:'ok',sources:['a'],unknown:[]}));
+    }
+    assert.deepEqual(body.tools.map((v:any)=>v.function.name).sort(),['snapshot_read','snapshot_search']);
+    const id = messages.match(/inspect ([ABCD])/)![1];
+    if (id !== 'D') {
+      seen.push(id);
+      if (seen.length === 3) { parallel = true; release(); }
+      await barrier;
+    } else for (const dep of ids) assert.ok(messages.includes('finding '+dep));
+    return response(JSON.stringify({status:'done',summary:'finding '+id}));
+  });
+  const {details} = await tool().execute('id',{plan:'demo'},undefined,undefined,ctx);
+  assert.equal(details.state,'researched');
+  assert.equal(parallel,true);
+  assert.equal(JSON.parse(readFileSync(join(home,'demo.run.json'),'utf8')).metrics.length,6);
+});
+
+test('parallel change: no write tools before approval, worker stages snapshot and tester reads it before real checks',async t=>{
+  const {cwd} = fixture(t);
+  delete process.env.MANAGED_FLOW;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd,'team-'));
+  const seq = JSON.parse(readFileSync(join(data,'sequence.json'),'utf8'));
+  writeFileSync(join(home,'wt.json'),JSON.stringify({...JSON.parse(readFileSync(join(data,'wt.json'),'utf8')),parallel:true}));
+  const ctx = await context(cwd);
+  let approved=false, sawCandidate=false;
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    const messages=JSON.stringify(body.messages);
+    if(messages.includes('role is planner')) return response(JSON.stringify(approved ?
+      [task('W','worker',[],['wt']),task('T','tester',['W'])] : [task('R','reviewer')]));
+    if(messages.includes('role is review.')) return response(JSON.stringify(seq.review));
+    const names=body.tools.map((v:any)=>v.function.name);
+    const worker=messages.includes('role is worker');
+    assert.equal(names.includes('snapshot_write'),approved && worker);
+    if(worker && body.messages.length===2) return response(null,'snapshot_write',seq.good.changes[0]);
+    if(messages.includes('role is tester')) {
+      if(body.messages.length===2) return response(null,'snapshot_read',{path:'wt'});
+      sawCandidate=messages.includes('git rev-parse --show-toplevel');
+    }
+    return response(JSON.stringify({status:'done',summary:'checked'}));
+  });
+  const records:any[]=[];
+  const notes:string[]=[];
+  const frames:any[]=[];
+  const entry=tool({},{emit(name:string,data:unknown){if(name==='pi-core:flow-progress') frames.push(data);}},e=>records.push(e));
+  const advance=async()=> (await entry.execute('id',{plan:'wt'},undefined,undefined,{...ctx,hasUI:true,ui:{notify:(s:string)=>notes.push(s)}})).details;
+  const planned=await advance();
+  assert.equal(planned.state,'planned');
+  execFileSync(process.execPath,[controller,'--operator','wt','approve',planned.approval],{cwd});
+  approved=true;
+  const result=await advance();
+  assert.equal(result.state,'accepted');
+  assert.equal(sawCandidate,true);
+  assert.ok(frames.some(f=>f.rows.some((r:any)=>r.goal==='inspect T' && r.status==='pending' && r.dependsOn[0]==='W')));
+  assert.equal(frames.at(-1).phase,'accepted');
+  assert.ok(frames.at(-1).rows.every((r:any)=>r.status==='completed'));
+  assert.match(frames.at(-1).spending,/est\./);
+  assert.doesNotMatch(JSON.stringify(frames),/git rev-parse|secret-|Your role is/);
+  assert.match(notes.at(-1)!, /3 agents · 5 calls .*usage → 9/);
+  assert.deepEqual(records.map(e=>JSON.parse(e.note).role),['planner','R:reviewer','review','planner','W:worker','W:worker','T:tester','T:tester']);
+  assert.equal(new Set(records.map(e=>JSON.parse(e.note).id)).size,6);
+  assert.equal(existsSync(join(cwd,'wt')),false);
+});
+
+test('a blocked dependency stops the team without starting follow-up work or replaying requests',async t=>{
+  const {cwd}=fixture(t);
+  delete process.env.MANAGED_FLOW;
+  const home=process.env.FLOW_HOME=mkdtempSync(join(cwd,'team-'));
+  writeFileSync(join(home,'demo.json'),JSON.stringify({cwd,intent:'research',request:'inspect',parallel:true,
+    bounds:'snapshot',stop:'sources found',files:{a:'sample'}}));
+  const ctx=await context(cwd);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>response(JSON.stringify(++calls===1 ?
+    [task('A','explorer'),task('B','reviewer',['A'])] : {status:'needs_decision',summary:'Which target?'})));
+  for(let i=0;i<2;i++) {
+    const {details}=await tool().execute('id',{plan:'demo'},undefined,undefined,ctx);
+    assert.equal(details.state,'needs_decision');
+    assert.deepEqual(details.questions,['Which target?']);
+  }
+  assert.equal(calls,2);
 });

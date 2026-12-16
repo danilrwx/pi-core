@@ -1,3 +1,8 @@
+import { FLOW_PROGRESS, trackFlow } from '../lib/flow-progress.ts';
+import { randomUUID } from 'node:crypto';
+import { agentRecord, agentCalls } from '../lib/agent-usage.ts';
+import { agentSummary, agentSpending } from '../usage/agents.ts';
+import { runTeam, type Team } from './team.ts';
 import type { Catalog } from "../../flow/ladder.ts";
 import { efforts, type Effort } from '../../flow/types.ts';
 import { isRouteRequest } from '../../flow/routing.ts';
@@ -7,17 +12,19 @@ import { applied } from '../lib/classifier-stats.ts';
 import { clampThinkingLevel, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { fork } from "node:child_process";
 import { statSync } from "node:fs";
-import { basename, isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
+import { basename, isAbsolute, join } from "node:path";
 import {
   createAgentSession, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager,
-  type ExtensionAPI, type ExtensionContext,
+  type ExtensionAPI, type ExtensionContext, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-const PLAN = /^[A-Za-z0-9_-]+$/;
+const PLAN = /^[A-Za-z0-9_-]{1,80}$/;
+const bundledController = fileURLToPath(new URL('../../flow/controller.ts', import.meta.url));
 type Tier = "weak" | "medium" | "strong";
 const tiers = new Set(["weak", "medium", "strong"]);
-type Stage = { tier?: Tier; effort?: Effort; difficulty?: number; provider?: string; provider_model?: string; subscription_model?: string; prompt: string; token: string; role: string; seconds: number };
+export type Stage = { taskId?: string; team?: Team; tier?: Tier; effort?: Effort; difficulty?: number; provider?: string; provider_model?: string; subscription_model?: string; prompt: string; token: string; role: string; seconds: number };
 type Response = { stage?: Stage; summary: Record<string, unknown> };
 
 async function controller(path: string, ctx: ExtensionContext, input: object, preset?: string, signal?: AbortSignal, catalog?: Catalog): Promise<Response> {
@@ -29,7 +36,8 @@ async function controller(path: string, ctx: ExtensionContext, input: object, pr
   const stdout = await new Promise<string>((resolve, reject) => {
     const child = fork(path, [], {
       cwd: ctx.cwd, signal, silent: true, execArgv: [],
-      env: { ...process.env, FLOW_PRESET: preset ?? process.env.FLOW_PRESET ?? 'gpt', FLOW_CATALOG: JSON.stringify(catalog),
+      env: { ...process.env, FLOW_HOME: process.env.FLOW_HOME ?? join(getAgentDir(), 'flow'),
+        FLOW_PRESET: preset ?? process.env.FLOW_PRESET ?? 'gpt', FLOW_CATALOG: JSON.stringify(catalog),
         FLOW_CLASSIFIER: JSON.stringify(limits) },
     });
     const chunks: Buffer[] = [];
@@ -90,7 +98,9 @@ export function stageEffort(model: NonNullable<ExtensionContext['model']>, stage
   return levels[Math.round(stage.difficulty / 3 * (levels.length - 1))] ?? 'off';
 }
 
-async function runStage(ctx: ExtensionContext, stage: Stage, parent?: AbortSignal) {
+export async function runStage(ctx: ExtensionContext, stage: Stage, parent?: AbortSignal, customTools: ToolDefinition[] = [],
+  accounting?: {plan:string; record:ExtensionAPI['appendUsage']}) {
+  parent?.throwIfAborted();
   const { cwd, model: current, modelRegistry } = ctx;
   if (!current) throw new Error("No current model");
   if (stage.provider && current.provider !== stage.provider) throw new Error("Preset provider changed");
@@ -129,21 +139,29 @@ async function runStage(ctx: ExtensionContext, stage: Stage, parent?: AbortSigna
   });
   await resourceLoader.reload();
   signal.throwIfAborted();
+  const tools = customTools.map(tool => tool.name);
   const { session, extensionsResult } = await createAgentSession({
     cwd, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd),
-    tools: [], thinkingLevel: stageEffort(model, stage, ctx.thinkingLevel),
+    tools, customTools, thinkingLevel: stageEffort(model, stage, ctx.thinkingLevel),
   });
+  let failed = true;
   const abort = () => { void session.abort(); };
   try {
     signal.throwIfAborted();
-    if (extensionsResult.extensions.length || session.getActiveToolNames().length) throw new Error("Stage not isolated");
+    const active = session.getActiveToolNames();
+    if (extensionsResult.extensions.length || active.length !== tools.length || active.some(name => !tools.includes(name))) throw new Error("Stage not isolated");
+    let turns = 0;
+    if (tools.length) session.subscribe(event => {
+      if (event.type === 'turn_start' && ++turns > 6) abort();
+    });
     signal.addEventListener("abort", abort, { once: true });
     await session.prompt(stage.prompt);
     signal.throwIfAborted();
     const last = session.messages.at(-1);
-    if (last?.role !== "assistant" || last.stopReason === "error" || last.stopReason === "aborted") {
+    if (turns > 6 || last?.role !== "assistant" || last.stopReason === "error" || last.stopReason === "aborted") {
       throw new Error("Stage failed");
     }
+    failed = false;
     const { tokens, cost } = session.getSessionStats();
     const after = ctx.getContextUsage?.()?.tokens;
     return { reply: session.getLastAssistantText() ?? "", usage: {
@@ -154,12 +172,21 @@ async function runStage(ctx: ExtensionContext, stage: Stage, parent?: AbortSigna
     } };
   } finally {
     signal.removeEventListener("abort", abort);
+    try {
+      if (accounting) {
+        const meta = {id:randomUUID(), plan:accounting.plan, role:stage.taskId ? stage.taskId+':'+stage.role : stage.role,
+          seconds:(performance.now()-start)/1000, failed, subscription:subscription || modelRegistry.isUsingOAuth(current)};
+        for (const msg of session.messages) {
+          if (msg.role === 'assistant' && msg.usage) accounting.record(agentRecord(meta, model, current, msg.usage));
+        }
+      }
+    } catch { /* Accounting must never cause a paid stage to be repeated. */ }
     session.dispose();
   }
 }
 
 export default function orchestrator(pi: ExtensionAPI) {
-  const path = process.env.MANAGED_FLOW;
+  const path = process.env.MANAGED_FLOW ?? bundledController;
   if (!path || !isAbsolute(path) || basename(path) !== "controller.ts" || !statSync(path, { throwIfNoEntry: false })?.isFile()) return;
   const presets = new Map<string, string>();
   function discover(ctx: ExtensionContext) {
@@ -180,17 +207,59 @@ export default function orchestrator(pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrate", label: "Orchestrator", description: "Run a named managed plan and return its summary.",
+    name: "orchestrate", label: "Orchestrator", executionMode: "sequential",
+    description: "Run or resume one prepared plan by name. Return its state, open questions and evidence.",
+    promptSnippet: "Run a prepared research, change or verification plan",
+    promptGuidelines: [
+      "Use orchestrate only for an existing named plan. Do not invent plan names or route ordinary chat or task calls through it.",
+      "For managed work, split by independently verifiable outcome, not by file. Keep dependent edits and their tests together. Run prerequisites first.",
+      "Stop for decisions, missing evidence or approval. Never approve your own plan. A worker reply is not acceptance.",
+    ],
     parameters: Type.Object({ plan: Type.String({ pattern: PLAN.source }) }, { additionalProperties: false }),
-    async execute(_id, { plan }, signal, _update, ctx) {
+    async execute(_id, { plan }, signal, update, ctx) {
       if (typeof plan !== "string" || !PLAN.test(plan)) throw new Error("Invalid orchestrator plan");
       const catalog = discover(ctx);
       const preset = presets.get(ctx.sessionManager.getSessionId());
-      let state = await controller(path, ctx, { plan }, preset, signal, catalog);
-      for (let i = 0; state.stage && i < 3; i++) {
-        const { stage } = state;
-        const result = await runStage(ctx, stage, signal).catch(() => ({ reply: "" }));
-        state = await controller(path, ctx, { plan, token: stage.token, ...result }, preset, signal, catalog);
+      const records: Parameters<ExtensionAPI['appendUsage']>[0][] = [];
+      const tracker = trackFlow(ctx.sessionManager.getSessionId(), plan, data => pi.events?.emit(FLOW_PROGRESS, data));
+      const calls = () => agentCalls(records.map(record => ({...record,type:'usage'})));
+      const accounting = {plan, record(entry:Parameters<ExtensionAPI['appendUsage']>[0]) {
+        records.push(entry);
+        pi.appendUsage?.(entry);
+        tracker.spending(agentSpending(calls()));
+      }};
+      let state: Response;
+      try {
+        state = await controller(path, ctx, { plan }, preset, signal, catalog);
+        for (let i = 0; state.stage && i < 3; i++) {
+          const { stage } = state;
+          tracker.stage(String(state.summary.state ?? stage.role));
+          if (!stage.team) tracker.task('@stage', stage.role, 'running');
+          const label = [plan, state.summary.state, stage.role, stage.tier].filter(Boolean).join(' · ');
+          update?.({ content: [{ type: 'text', text: label }], details: { plan, state: state.summary.state, role: stage.role, tier: stage.tier } });
+          const deadline = AbortSignal.any([AbortSignal.timeout(Math.ceil(stage.seconds * 1000)),
+            ...[signal, ctx.signal].filter((s): s is AbortSignal => !!s)]);
+          const result = stage.team ? await runTeam(stage, stage.team, deadline,
+            (spec, childSignal, tools) => runStage(ctx, spec, childSignal, tools, accounting),
+            (id, role, status, tier, info) => {
+              tracker.task(id, role, status, info);
+              update?.({
+                content:[{type:'text', text:[plan,id,role,status,tier].filter(Boolean).join(' · ')}],
+                details:{plan,id,role,status,tier},
+              });
+            }) : await runStage(ctx, stage, signal, [], accounting).catch(() => ({ reply: "" }));
+          if (!stage.team && !signal?.aborted && !ctx.signal?.aborted) tracker.task('@stage',stage.role,result.reply ? 'completed' : 'failed');
+          ctx.signal?.throwIfAborted();
+          state = await controller(path, ctx, { plan, token: stage.token, ...result }, preset, signal, catalog);
+        }
+      } catch (error) {
+        tracker.finish(signal?.aborted || ctx.signal?.aborted ? 'cancelled' : 'failed');
+        throw error;
+      }
+      tracker.finish(String(state.summary.state ?? 'finished'));
+      if (records.length && ctx.hasUI) {
+        const rows = calls();
+        if (rows.length) ctx.ui.notify(plan+' · '+agentSummary(rows)+' · /usage → 9', 'info');
       }
       return { content: [{ type: "text", text: JSON.stringify(state.summary) }], details: state.summary };
     },

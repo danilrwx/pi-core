@@ -1,3 +1,4 @@
+import { AGENT_USAGE, agentCalls } from '../lib/agent-usage.ts';
 /**
  * Compact local usage accounting.
  *
@@ -68,7 +69,7 @@ export const USAGE_PERIODS = [
 
 export type UsagePeriod = typeof USAGE_PERIODS[number]["key"];
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const CACHE_FILE = "usage-cache.json";
 
 interface CachedFile {
@@ -189,6 +190,7 @@ function pointFromEntry(entry: any, sessionId: string, fallbackModel?: { provide
   const usage = entry?.usage ?? entry?.message?.usage;
   if (!usage) return;
   const message = entry?.message;
+  const agent = entry?.kind === AGENT_USAGE ? agentCalls([entry])[0] : undefined;
   const provider = String(message?.provider ?? entry?.provider ?? fallbackModel?.provider ?? "unknown");
   const model = String(message?.model ?? entry?.model ?? fallbackModel?.model ?? "unknown");
   const id = String(entry?.id ?? `${sessionId}:${entry?.timestamp ?? ""}:${provider}:${model}`);
@@ -198,7 +200,7 @@ function pointFromEntry(entry: any, sessionId: string, fallbackModel?: { provide
     timestamp: timestampOf(entry?.timestamp ?? message?.timestamp),
     provider,
     model,
-    cost: costOf(usage),
+    cost: agent ? (agent.subscription ? undefined : usage.cost.totalFromProvider ? costOf(usage) : agent.price ?? undefined) : costOf(usage),
     input: finite(usage.input ?? usage.inputTokens),
     output: finite(usage.output ?? usage.outputTokens),
     cacheRead: finite(usage.cacheRead),

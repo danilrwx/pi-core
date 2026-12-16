@@ -1,3 +1,4 @@
+import type { FlowProgress } from '../lib/flow-progress.ts';
 export const STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
 export type TodoStatus = (typeof STATUSES)[number];
 export interface Todo { content: string; status: TodoStatus; activeForm?: string }
@@ -49,4 +50,23 @@ export function summary(todos: Todo[]): string {
 }
 export function sameTodos(a: Todo[], b: Todo[]): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// Session files and event payloads can contain arbitrary strings. Never render them verbatim.
+export function readProgress(value:unknown, session:string):FlowProgress|undefined {
+  const flow = value as FlowProgress;
+  const label = (v:unknown, max=200) => sanitizeText(v,max).replace(/[\x80-\x9f]/g,'');
+  const time = (v:unknown) => typeof v==='number' && Number.isFinite(v) && v>=0;
+  if (flow?.session!==session || !time(flow.started) || (flow.ended!==undefined && !time(flow.ended)) ||
+      !Array.isArray(flow.rows) || !flow.rows.length || flow.rows.length>10) return;
+  try {
+    const rows = flow.rows.map(r=>{
+      if (!['pending','ready','running','completed','cancelled','failed','blocked'].includes(r.status) ||
+          r.started!==undefined && !time(r.started) || r.ended!==undefined && !time(r.ended)) throw new Error('Invalid progress');
+      return {id:label(r.id,64), role:label(r.role,48), status:r.status, goal:r.goal ? label(r.goal) : undefined,
+        dependsOn:r.dependsOn?.slice(0,8).map(id=>label(id,64)),started:r.started,ended:r.ended};
+    });
+    return {session,plan:label(flow.plan,80),phase:label(flow.phase,64),started:flow.started,ended:flow.ended,
+      spending:flow.spending ? label(flow.spending) : undefined, rows};
+  } catch { return; }
 }

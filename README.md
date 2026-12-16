@@ -4,7 +4,7 @@
 
 **Keep working while the tests run. Pick up tomorrow without explaining the project again.**
 
-`pi-core` brings background jobs, code navigation, project memory and reversible edits to the [Pi coding agent](https://github.com/earendil-works/pi). One install, right in your terminal.
+`pi-core` brings task orchestration, background jobs, code navigation, project memory and reversible edits to the [Pi coding agent](https://github.com/earendil-works/pi). One install, right in your terminal.
 
 [Install](#install) · [Try it](#try-it) · [Commands](docs/reference.md#commands) · [Privacy](#what-leaves-your-machine) · [Managed plans](flow/README.md)
 
@@ -54,7 +54,7 @@ Ready for a fresh session? Give it a specific goal:
 | Catch an edit made elsewhere | `/read-watch` | A stale-read check before Pi edits a file it read earlier. |
 | Back out a change | `/checkpoint list` · `/rewind` | Restore tracked file edits, with the option to rewind the conversation too. |
 | Recover an earlier decision | `session_query` · `/memory search` | Ask about a previous session or search your Markdown notes. |
-| See where the budget went | `/usage` | Five time ranges, classifier activity (`6`), cache history (`7`) and context (`8`). |
+| See where the budget went | `/usage` | Five time ranges, classifier activity (`6`), cache history (`7`), context (`8`) and agent costs (`9`). |
 
 [All 14 bundled extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/)
 
@@ -72,19 +72,25 @@ Need the full log? Use the `/output-original <id>` command shown with the result
 
 ## Orchestrator: from a question to a verified change
 
-**Which model should do the work, and what would prove it succeeded?** The optional [orchestrator](flow/README.md) runs a prepared plan in a separate session. It can pick a model by difficulty without switching your chat model. Ordinary chat and `task` stay outside the workflow.
+**Which model should do the work, and what would prove it succeeded?** The built-in [orchestrator](flow/README.md) runs a prepared plan in a separate session. It can pick a model by difficulty without switching your chat model. Ordinary chat and `task` stay outside the workflow.
+
+Split work by **what you can verify independently**, not by file. Keep a fix and its regression test in one plan. Give an unresolved question its own research plan. For larger stages, a planner splits the work into up to eight tasks. **Up to three agents run at once.** A dependent task sees the findings and staged edits it needs before it starts. There is no background queue.
+
+Each agent can read and search the approved snapshot. Only workers on an approved change can stage replacements, and each path has one owner. No child has a shell. [When parallel work starts and how to disable it](flow/README.md#параллельная-работа)
+
+**Follow the work above the editor.** The todo panel shows active agents, dependencies, elapsed time and costs as sessions finish. Press `Ctrl+Shift+T` to collapse it or use `/todos` for details. Your own checklist stays separate.
+
+**Did delegation cost less?** Open `/usage` → `9` for each agent’s model, calls, tokens, cache and time. Pi compares the same tokens at the agent’s and parent’s rates. It shows a premium when delegation costs more, and no dollar comparison for subscriptions. This is a rate comparison, not a second run of the task.
 
 Try a read-only investigation on Linux with `flock`. From an installed local checkout of pi-core, run:
 
 ```bash
-export MANAGED_FLOW="$PWD/flow/controller.ts"
-export FLOW_DATA="$PWD/flow/data"
 export FLOW_HOME="$(mktemp -d)"
-cp "$FLOW_DATA/research.json" "$FLOW_HOME/"
+cp flow/data/research.json "$FLOW_HOME/"
 pi
 ```
 
-In Pi, choose `/flow-preset current` to use your current model, or keep the default `gpt` subscription ladder. Then ask:
+The temporary directory keeps this example separate from your plans. By default, Pi reads plans from `~/.pi/agent/flow/`. In Pi, choose `/flow-preset current` to use your current model, or keep the default `gpt` subscription ladder. Then ask:
 
 > Call `orchestrate` with `{"plan":"research"}`. What does `wt` do at the repository root? Cite both files and flag anything they don't establish.
 

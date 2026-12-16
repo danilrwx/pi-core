@@ -1,4 +1,5 @@
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import type { FlowProgress, Status } from "../lib/flow-progress.ts";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { counts, type Todo } from "./state.js";
 
 const GLYPH: Record<Todo["status"], string> = {
@@ -45,16 +46,50 @@ export function todoLines(todos: Todo[], options: { collapsed?: boolean; maxRows
   return lines;
 }
 
+const symbols: Record<Status,string> = {pending:'[ ]',ready:'[ ]',running:'[•]',completed:'[✓]',blocked:'[!]',failed:'[!]',cancelled:'[x]'};
+const plain = {fg: (_:string,text:string) => text};
+
+export function flowLines(flow:FlowProgress, width=Infinity, collapsed=false, theme:ThemeLike=plain, now=Date.now()) {
+  const elapsed = (start:number, end=now) => Math.max(0, Math.floor((end-start)/1000))+'s';
+  const done = flow.rows.filter(r=>r.status==='completed').length;
+  const running = flow.rows.filter(r=>r.status==='running').length;
+  const status = flow.ended === undefined ? running+' active' : flow.phase;
+  const filled = Math.round(done/flow.rows.length*8);
+  const bar = collapsed && width >= 58 ? ' '+'█'.repeat(filled)+'░'.repeat(8-filled) : '';
+  const title = 'Tasks '+done+'/'+flow.rows.length+bar+' · '+status+' · '+elapsed(flow.started,flow.ended);
+  const suffix = collapsed && flow.spending ? flow.spending.split(' · ')[0] : flow.plan;
+  const lines = [truncateToWidth(theme.fg('accent',title)+' · '+suffix,width,'…')];
+  if (collapsed) return lines;
+  const columns = Math.min(80,width);
+  for (const row of flow.rows) {
+    const waiting = row.dependsOn?.filter(id=>!flow.rows.some(r=>r.id===id && r.status==='completed'));
+    const detail = row.status==='pending' ? (waiting?.length ? 'waiting '+waiting.join(',') : 'ready') :
+      row.status==='running' || row.status==='completed' ? elapsed(row.started ?? flow.started,row.ended ?? flow.ended) : row.status;
+    const color = row.status==='completed' ? 'success' : row.status==='running' ? 'accent' :
+      row.status==='failed' || row.status==='blocked' ? 'error' : 'muted';
+    const text = symbols[row.status]+' '+(row.goal ? row.id+' '+row.goal : row.role);
+    const right = (row.goal ? row.role+' · ' : '')+detail;
+    const left = Number.isFinite(width) ? truncateToWidth(text,Math.max(4,columns-visibleWidth(right)-2),'…') : text;
+    const gap = Number.isFinite(width) ? ' '.repeat(Math.max(1,columns-visibleWidth(left)-visibleWidth(right))) : ' ';
+    lines.push(truncateToWidth(theme.fg(color,left)+gap+theme.fg('muted',right),width,'…'));
+  }
+  if (flow.spending) lines.push(truncateToWidth(theme.fg('dim',flow.spending),width,'…'));
+  return lines;
+}
+
 /** Persistent panel above the editor; updates repaint in place instead of re-registering. */
 export class TodoPanel {
-  private state: { todos: Todo[]; collapsed: boolean } = { todos: [], collapsed: false };
+  private state: { todos: Todo[]; collapsed: boolean; flow?: FlowProgress } = { todos: [], collapsed: false };
   private cached?: { width: number; lines: string[] };
   constructor(private tui: { requestRender(): void }, private theme: ThemeLike) {}
-  set(todos: Todo[], collapsed: boolean): void { this.state = { todos, collapsed }; this.cached = undefined; this.tui.requestRender(); }
+  set(todos: Todo[], collapsed: boolean, flow?:FlowProgress): void { this.state = { todos, collapsed, flow }; this.cached = undefined; this.tui.requestRender(); }
   invalidate(): void { this.cached = undefined; }
   render(width: number): string[] {
     if (!this.cached || this.cached.width !== width) {
-      this.cached = { width, lines: todoLines(this.state.todos, { ...this.state, theme: this.theme, width }) };
+      const {todos,collapsed,flow} = this.state;
+      const lines = flow ? flowLines(flow,width,collapsed,this.theme) : [];
+      if (!flow || !collapsed) lines.push(...todoLines(todos, {collapsed:collapsed || !!flow,theme:this.theme,width}));
+      this.cached = {width,lines};
     }
     return this.cached.lines;
   }

@@ -2,14 +2,33 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { completeArgs } from "../lib/complete.js";
-import { counts, normalizeTodos, sameTodos, summary, type Todo } from "./state.js";
-import { TodoPanel } from "./view.js";
+import { FLOW_PROGRESS, type FlowProgress } from "../lib/flow-progress.ts";
+import { counts, readProgress, normalizeTodos, sameTodos, summary, type Todo } from "./state.js";
+import { flowLines, TodoPanel } from "./view.js";
 
 const ENTRY = "pi-core:todo";
 
 export default function todo(pi: ExtensionAPI) {
   const states = new Map<string, Todo[]>();
   let collapsed = false;
+  let flow: FlowProgress | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  function setFlow(next?: FlowProgress) {
+    flow = next;
+    if (!next || next.ended !== undefined || ctx?.mode !== 'tui') {
+      clearInterval(timer);
+      timer = undefined;
+    } else if (!timer) {
+      timer = setInterval(() => panel?.set(current(),collapsed,flow),1000);
+      timer.unref();
+    }
+  }
+  function clearFlow() {
+    if (!flow) return;
+    setFlow();
+    pi.appendEntry(FLOW_PROGRESS,null);
+    render();
+  }
   let panel: TodoPanel | undefined;
   let ctx: ExtensionContext | undefined;
   const clearPending = new Set<string>();
@@ -23,14 +42,14 @@ export default function todo(pi: ExtensionAPI) {
   function render() {
     if (!ctx || ctx.mode !== "tui") return;
     const todos = current();
-    if (!todos.length) { panel = undefined; ctx.ui.setWidget("todo", undefined); return; }
+    if (!todos.length && !flow) { panel = undefined; ctx.ui.setWidget("todo", undefined); return; }
     if (!panel) {
       ctx.ui.setWidget("todo", (tui, theme) => {
         panel = new TodoPanel(tui, theme);
-        panel.set(current(), collapsed);
+        panel.set(current(), collapsed, flow);
         return panel;
       }, { placement: "aboveEditor" });
-    } else panel.set(todos, collapsed);
+    } else panel.set(todos, collapsed, flow);
   }
   function store(todos: Todo[], save = true) {
     const id = sessionId();
@@ -44,9 +63,13 @@ export default function todo(pi: ExtensionAPI) {
     ctx = context;
     const id = context.sessionManager.getSessionId();
     panel = undefined;
+    setFlow();
     let todos: Todo[] | undefined;
     for (const entry of context.sessionManager.getBranch()) {
-      if (entry.type === "custom" && entry.customType === ENTRY) {
+      if (entry.type === 'custom' && entry.customType === FLOW_PROGRESS) {
+        const saved = readProgress(entry.data,id);
+        if (saved?.ended !== undefined || entry.data === null) setFlow(saved);
+      } else if (entry.type === "custom" && entry.customType === ENTRY) {
         const data = entry.data as { todos?: unknown } | undefined;
         try { if (data?.todos !== undefined) todos = normalizeTodos(data.todos); } catch { /* Ignore a malformed historical snapshot. */ }
       } else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "todo_write") {
@@ -58,6 +81,15 @@ export default function todo(pi: ExtensionAPI) {
     else { states.set(id, []); clearPending.delete(id); render(); }
   }
 
+  pi.events?.on(FLOW_PROGRESS, data => {
+    const id = sessionId();
+    if (!id) return;
+    const next = readProgress(data,id);
+    if (!next) return;
+    setFlow(next);
+    render();
+    if (next.ended !== undefined) pi.appendEntry(FLOW_PROGRESS,next);
+  });
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
   pi.on("agent_end", () => {
@@ -69,6 +101,7 @@ export default function todo(pi: ExtensionAPI) {
     if (event.messageType !== "user") return;
     ctx = context;
     const id = sessionId();
+    if (flow?.ended !== undefined) clearFlow();
     if (!id || !clearPending.has(id)) return;
     clearPending.delete(id);
     if (isTerminal(current())) store([]);
@@ -80,6 +113,7 @@ export default function todo(pi: ExtensionAPI) {
       clearPending.delete(id);
     }
     if (ctx?.mode === "tui") ctx.ui.setWidget("todo", undefined);
+    setFlow();
     panel = undefined; ctx = undefined;
   });
 
@@ -90,7 +124,7 @@ export default function todo(pi: ExtensionAPI) {
     description: "Create or update the visible task list. Send the complete list every call (replace-all); an empty list clears it. Use for work with three or more steps, and update it after each step so the user can see progress.",
     promptSnippet: "Track multi-step work in the visible todo list",
     promptGuidelines: [
-      "Use todo_write for multi-step work (3+ steps), not for trivial tasks.",
+      "Use todo_write for multi-step work (3+ steps), not for trivial tasks. Do not copy orchestrate subtasks: the panel tracks them automatically.",
       "Send the full list each time; keep exactly one item in_progress while you work, and mark it completed as soon as it is done.",
       "Keep items short and imperative, and use activeForm for the present-continuous label shown while an item is in progress.",
     ],
@@ -125,13 +159,14 @@ export default function todo(pi: ExtensionAPI) {
     handler: async (args, context) => {
       ctx = context;
       const arg = args.trim();
-      if (arg === "clear") { store([]); context.ui.notify("Todos cleared", "info"); return; }
+      if (arg === "clear") { clearFlow(); store([]); context.ui.notify("Todos cleared", "info"); return; }
       if (arg === "collapse" || arg === "expand") { collapsed = arg === "collapse"; render(); return; }
       const todos = current();
-      if (!todos.length) { context.ui.notify("No todos yet. Ask the agent to add some.", "info"); return; }
+      if (!todos.length && !flow) { context.ui.notify("No todos yet. Ask the agent to add some.", "info"); return; }
       const totals = counts(todos);
       const lines = [
-        `Todos (${totals.completed}/${totals.total})`,
+        ...(flow ? flowLines(flow) : []),
+        ...(todos.length ? [`Todos (${totals.completed}/${totals.total})`] : []),
         ...todos.map((todo) => `[${todo.status}] ${todo.content}${todo.activeForm ? ` (${todo.activeForm})` : ""}`),
       ];
       context.ui.notify(lines.join("\n"), "info");

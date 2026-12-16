@@ -1,3 +1,5 @@
+import { agentCalls } from '../lib/agent-usage.ts';
+import { renderAgents } from './agents.ts';
 import cacheGuard from "./cache.ts";
 import contextExtension, { collectContext, contextText, renderContext } from "./context.ts";
 import cacheWarming from "./warming.ts";
@@ -34,7 +36,7 @@ export function summaryFor(data: UsageData, period: UsagePeriod): Summary {
 }
 
 const tabs = [...USAGE_PERIODS, { key: "classifiers", label: "classifiers" },
-  { key: "cache", label: "cache" }, { key: "context", label: "context" }] as const;
+  { key: "cache", label: "cache" }, { key: "context", label: "context" }, {key:"agents", label:"agents"}] as const;
 type Tab = typeof tabs[number]["key"];
 
 export function renderTabs(active: Tab, width: number, theme: ThemeLike): string {
@@ -175,7 +177,7 @@ type Cache = ReturnType<typeof cacheGuard>;
 async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, cache: Cache, start: "session" | "context" | "cache") {
   if (!ctx.hasUI) {
     if (start === "cache") return ctx.ui.notify(cache.report(ctx), "info");
-    const content = start === "context" ? contextText(await collectContext(pi, ctx)) : usageText(await collectUsage(ctx));
+    const content = start === "context" ? contextText(await collectContext(pi, ctx)) : usageText(await collectUsage(ctx)) + '\n\n' + renderAgents(agentCalls(ctx.sessionManager.getBranch()),100).join('\n');
     pi.sendMessage({ customType: start === "context" ? "context" : "usage", content, display: true }, { triggerTurn: false });
     return;
   }
@@ -190,6 +192,10 @@ async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, cache: 
       return (width, theme) => renderContext(data, width, theme);
     }
     if (tab === "cache") return width => cache.report(ctx).split("\n").flatMap(line => wrapTextWithAnsi(line, width));
+    if (tab === "agents") {
+      const calls = agentCalls(ctx.sessionManager.getBranch());
+      return width => renderAgents(calls, width);
+    }
     if (tab === "classifiers") return width => renderClassifiers(classifierStats(), width);
     const data = await (usage ??= collectUsage(ctx));
     return (width, theme) => renderPeriod(data, width, theme, tab);
@@ -225,7 +231,7 @@ async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, cache: 
         return frameLines({
           theme, title: `usage · ${tab}`, width: currentWidth,
           body: [renderTabs(tab, inner, theme), theme.fg("dim", "─".repeat(inner)), ...body.slice(offset, offset + maxBody)],
-          footer: [theme.fg("dim", "←/→ or tab · 1-8 jump · ↑/↓ scroll · Esc close")],
+          footer: [theme.fg("dim", "←/→ or tab · 1-9 jump · ↑/↓ scroll · Esc close")],
         });
       },
       handleInput(input: string) {
@@ -235,7 +241,7 @@ async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, cache: 
           offset = Math.max(0, offset + (matchesKey(input, "up") ? -1 : 1));
           tui.requestRender();
         } else if (step) void select((index + step + tabs.length) % tabs.length);
-        else if (/^[1-8]$/.test(input)) void select(Number(input) - 1);
+        else if (/^[1-9]$/.test(input)) void select(Number(input) - 1);
         else if (matchesKey(input, "escape") || matchesKey(input, "ctrl+c") || input.toLowerCase() === "q" || matchesKey(input, "return")) done();
       },
       invalidate() { width = -1; },
@@ -260,7 +266,7 @@ export default function usage(pi: ExtensionAPI): void {
     handler: async (_args, ctx) => showUsage(pi, ctx, cache, "context"),
   });
   pi.registerCommand("usage", {
-    description: "Usage by period, model rates, classifiers, cache history and context",
+    description: "Usage by period, model rates, classifiers, cache history, context and agents",
     handler: async (_args, ctx) => showUsage(pi, ctx, cache, "session"),
   });
 }

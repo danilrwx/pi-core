@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 const { normalizeTodos, counts, summary } = await jiti.import("../extensions/todo/state.ts");
-const { todoLines } = await jiti.import("../extensions/todo/view.ts");
+const { trackFlow, FLOW_PROGRESS } = await jiti.import('../extensions/lib/flow-progress.ts');
+const { todoLines, flowLines } = await jiti.import("../extensions/todo/view.ts");
 const plugin = await jiti.import("../extensions/todo/index.ts");
 
 const theme = { fg: (_token, text) => text, bold: (text) => text };
@@ -12,6 +13,7 @@ function harness(branch = [], sessionId = "s1") {
   const tools = new Map(), commands = new Map(), shortcuts = new Map(), handlers = new Map();
   const entries = [], widgets = new Map(), notices = [];
   const pi = {
+    events: {on(name,fn) { handlers.set(name,fn); }},
     registerTool(tool) { tools.set(tool.name, tool); },
     registerCommand(name, command) { commands.set(name, command); },
     registerShortcut(key, shortcut) { shortcuts.set(key, shortcut); },
@@ -173,4 +175,65 @@ test("a restored all-completed list clears on the next user message", async () =
   await h.emit("before_agent_start", { messageType: "user" });
   assert.deepEqual(h.render(), []);
   assert.equal(h.entries.length, 1);
+});
+
+test('orchestrator updates the existing panel, preserves manual tasks and restores only the final snapshot',async t=>{
+  const h=harness();
+  await h.emit('session_start');
+  t.after(()=>h.emit('session_shutdown'));
+  await h.call({todos:[{content:'Manual',status:'in_progress'}]});
+  const bus = data => h.handlers.get(FLOW_PROGRESS)(data);
+  trackFlow('other','hidden',bus).task('x','worker','running');
+  assert.doesNotMatch(h.render().join('\n'),/hidden/);
+  const flow=trackFlow('s1','demo',bus);
+  flow.stage('research');
+  for(const id of ['A','B','C']) flow.task(id,'explorer','running',{goal:'Read '+id,dependsOn:[]});
+  flow.task('D','reviewer','pending',{goal:'Review\x1b[31m report',dependsOn:['A','B']});
+  const panel=h.widgets.get('todo')(tui,theme);
+  const text=()=>panel.render(80).join('\n');
+  assert.match(text(),/3 active/);
+  assert.match(text(),/waiting A,B/);
+  assert.doesNotMatch(text(),/\x1b/);
+  flow.task('B','explorer','completed');
+  assert.match(text(),/2 active/);
+  assert.match(text(),/waiting A$/m);
+  assert.equal(h.entries.length,1);
+  flow.spending('est. $0.24 · $0.96 cheaper (80%) vs parent rates');
+  assert.match(text(),/cheaper/);
+  await h.command('collapse');
+  assert.equal(panel.render(80).length,1);
+  assert.match(text(),/est. /);
+  await h.command('expand');
+  flow.task('A','explorer','blocked');
+  flow.finish('needs_decision');
+  assert.match(text(),/needs_decision/);
+  assert.match(text(),/cancelled/);
+  assert.equal(h.entries.length,2);
+  const restored=harness(h.entries);
+  await restored.emit('session_start');
+  assert.match(restored.render().join('\n'),/needs_decision/);
+  await restored.command('');
+  assert.match(restored.notices.at(-1).message,/Review report/);
+  assert.match(restored.notices.at(-1).message,/Manual/);
+  await restored.emit('before_agent_start',{messageType:'user'});
+  assert.doesNotMatch(restored.render().join('\n'),/needs_decision/);
+  assert.match(restored.render().join('\n'),/Manual/);
+});
+
+test('flow timers advance, freeze on cancellation, and clear without resuming finished work', async t=>{
+  const h=harness();
+  await h.emit('session_start');
+  let frame;
+  const flow=trackFlow('s1','demo',data=>{frame=data;h.handlers.get(FLOW_PROGRESS)(data);});
+  flow.stage('research');
+  flow.task('A','explorer','running',{goal:'inspect',dependsOn:[]});
+  assert.match(flowLines(frame,80,false,theme,frame.started+12500)[0],/12s/);
+  flow.finish('cancelled');
+  assert.deepEqual(flowLines(frame,80,false,theme,frame.ended+60000),flowLines(frame,80,false,theme,frame.ended));
+  assert.match(h.render()[0],/cancelled/);
+  await h.command('clear');
+  assert.deepEqual(h.render(),[]);
+  const restored=harness(h.entries);
+  await restored.emit('session_start');
+  assert.deepEqual(restored.render(),[]);
 });

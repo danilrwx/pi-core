@@ -10,9 +10,9 @@
 |---|---|
 | [`background-jobs`](../extensions/background-jobs) | `background_job`, `monitor`, and `watch_path`. Slow builds and tests move off the current turn; completion arrives as a message, without polling. Unix process groups, private 8 MiB logs, 30-day retention. |
 | [`btw`](../extensions/btw) | `/btw <question>` sends the latest main-session request plus a side question. No tools, no history mutation, 90-second deadline, separate cost status. |
-| [`todo`](../extensions/todo) | `todo_write` plus a persistent panel above the editor. Replace-all semantics, session-scoped snapshots, auto-clear only after a user message. |
+| [`todo`](../extensions/todo) | `todo_write` plus a persistent panel above the editor. Manual tasks and the current orchestrator stage share a panel. Agent updates never replace the manual list. Press `Ctrl+Shift+T` to toggle. |
 | [`question`](../extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. |
-| [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, classifiers, cache and context (keys 1–8). `/context` and `/cache` open their tabs directly. `/warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
+| [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, classifiers, cache, context and agents (keys 1–9). `/context` and `/cache` open their tabs directly. `/warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](../extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
 
 ### Context and recovery
@@ -31,7 +31,7 @@
 |---|---|
 | [`golangci-lint`](../extensions/golangci-lint) | Runs `golangci-lint run --fix=false` only for packages containing files the agent actually changed — never the whole module. |
 | [`sessions`](../extensions/sessions) | `/handoff` distills the current conversation into a focused prompt for a fresh session, optionally with a mode or model. `session_query` asks a model about a previous session file. |
-| [`orchestrator`](../extensions/orchestrator) | Set `MANAGED_FLOW` to the absolute path of [flow/controller.ts](../flow/controller.ts) to enable `orchestrate`. Use `/flow-preset` for new plans in this session. `/flow-preset gpt` requires a ChatGPT subscription, not an API key. Explicit plan settings take priority. |
+| [`orchestrator`](../extensions/orchestrator) | `orchestrate` runs the [bundled controller](../flow/controller.ts) by default. Keep named plans in `flow/` under the Pi agent directory (mode `0700`), or set `FLOW_HOME` to an absolute private directory. Only override `MANAGED_FLOW` with a trusted absolute `controller.ts` path. Use `/flow-preset` for new plans in this session. `/flow-preset gpt` requires a ChatGPT subscription, not an API key. Explicit plan settings take priority. [Parallel stages](../flow/README.md#параллельная-работа) can make additional model calls; set `"parallel": false` in the plan for a single session per stage. |
 
 ---
 
@@ -42,10 +42,10 @@
 | Command | Extension | Purpose |
 |---|---|---|
 | `/jobs` | background-jobs | List jobs and file watches; choose one to stop. |
-| `/flow-preset [name]` | orchestrator | Choose a preset for new plans when `MANAGED_FLOW` is configured. |
+| `/flow-preset [name]` | orchestrator | Choose a preset for new plans in this session. |
 | `/output-original <id>` | output | Open a recent unfiltered result. |
 | `/btw <question> \| cancel` | btw | Ask a side question, or cancel the active one. |
-| `/todos [clear \| collapse \| expand]` | todo | Show or manage the task list. |
+| `/todos [clear \| collapse \| expand]` | todo | Show the full list and agent progress. Clearing the panel does not cancel work. |
 | `/classifier feature NAME auto \| shadow \| on \| off [ORDER]` | classifier | Override one feature, optionally pinning its providers. |
 | `/classifier [status \| auto \| jev \| provider/model,...]` | classifier | Select a classifier and save the order for future sessions. |
 | `/memory [add \| rule \| stats \| feedback \| migrate preview \| search \| forget \| clear \| list \| import \| auto \| review \| jev]` | memory | Manage long-term memory. |
@@ -54,7 +54,7 @@
 | `/output-filter [auto \| shadow \| on \| off]` | output | Review or apply classifier suggestions for repetitive shell output. |
 | `/cache [clear]` | usage | Open tab 7 or clear this session’s cache history. |
 | `/warming [status \| on \| off]` | usage | Cache-warming policy and budget. |
-| `/usage` | usage | Switch tabs with `1`–`8` or the arrow keys. |
+| `/usage` | usage | Switch tabs with `1`–`9` or the arrow keys. |
 | `/read-watch [on \| off]` | workspace | Enable or disable stale-read protection. |
 | `/notify [on \| off \| status]` | notify | Terminal notifications. |
 | `/golangci-lint [status \| enable \| disable] [project \| global]` | golangci-lint | Manage the lint hook. |
@@ -95,6 +95,12 @@ In `auto`, the first valid answer for each feature and policy in this process is
 - Skill suggestions send up to four visible skill names, descriptions and matching terms from those descriptions, never the raw prompt. Explicit skill selections bypass suggestions.
 - Routine monitors send only counts for up to 40 recognized heartbeat or unfinished progress lines. Explicit watches, terminal events, dropped lines and unfamiliar output pass through unchanged.
 - `/usage` → 6 shows calls, errors, applied decisions, latency, characters saved and avoided wakeups. Missing costs are unknown, not zero.
+
+### Agent spending
+
+After a managed run, Pi displays a summary. Open `/usage` → `9` for the current branch. Each child session has one row, including planning and synthesis. Tool follow-ups count as additional model calls. Pi persists usage records without prompts or replies. The first five tabs also include these records; do not add them twice. Older runs without records are not reconstructed.
+
+The comparison uses each call’s uncached input, output, cache reads and writes at both models’ catalog rates at execution time. Provider-reported charges appear separately. A difference is not a measurement of how many tokens a solo run would use. Missing rates or subscription billing suppress the comparison. Parent chat and Jev are outside this calculation.
 
 ### Synthetic checks
 

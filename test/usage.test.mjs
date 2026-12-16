@@ -180,7 +180,10 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
   await jump("8");
   assert.match(text(), /80\.0% used/);
   assert.match(text(56), /Skills \(1\): example/);
-  assert.match(text(56), /1-8 jump/);
+  assert.match(text(56), /1-9 jump/);
+  await jump("9");
+  assert.match(text(), /usage · agents/);
+  assert.match(text(), /No orchestrator calls/);
   await jump("7");
   assert.match(text(), /90% cached/);
   await jump("l");
@@ -196,4 +199,46 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
   session = "b";
   await commands.cache("", ctx);
   assert.match(notices.at(-1), /90% cached/);
+});
+
+const { agentRecord, agentCalls, agentTotals } = await jiti.import('../extensions/lib/agent-usage.ts');
+const { renderAgents, agentSummary } = await jiti.import('../extensions/usage/agents.ts');
+const priced = (id,rate) => ({provider:'test',id,cost:{input:rate,output:rate*2,cacheRead:rate/2,cacheWrite:rate}});
+function agentEntry(child,parent,subscription=false) {
+  const usage={input:100000,output:20000,cacheRead:100000,cacheWrite:10000,totalTokens:230000,cost:{totalFromProvider:true,total:0.17}};
+  const record=agentRecord({id:'run',plan:'demo',role:'A:worker',seconds:1.55,failed:false,subscription},child,parent,usage);
+  assert.deepEqual(usage.cost,{totalFromProvider:true,total:0.17});
+  return {type:'usage',...record};
+}
+
+test('agent calls use the original parent rates per turn, separate billed amounts and include cache writes',()=>{
+  const child=priced('small',1),parent=priced('large',4);
+  const e=agentEntry(child,parent);
+  parent.cost.input=100;
+  const calls=agentCalls([e,e,{...e,note:'bad json'}, {...e,kind:'cache_warm'}]);
+  const t=agentTotals(calls);
+  assert.equal(t.agents,1);
+  assert.equal(t.calls,2);
+  assert.equal(t.tokens,460000);
+  assert.equal(t.billed,0.34);
+  assert.ok(Math.abs(t.delta-1.2)<1e-8);
+  assert.ok(agentSummary(calls).includes('billed $0.340 · est. $0.400 · $1.20 cheaper (75.0%)'));
+  const text=renderAgents(calls,120).join('\n');
+  assert.match(text,/A:worker · test\/small/);
+  assert.match(text,/cache read 200.0k \/ write 20.0k/);
+  assert.equal(data.parseBranch([e],'s')[0].cost,0.17);
+  assert.match(agentSummary(agentCalls([agentEntry(parent,child)])),/more expensive/);
+  assert.match(agentSummary(agentCalls([agentEntry(child,child)])),/same rates/);
+});
+
+test('unknown rates and subscriptions suppress savings, not token counts',()=>{
+  const child=priced('small',1),parent=priced('large',4);
+  const subscription=agentEntry(child,parent,true);
+  for(const other of [subscription,agentEntry(priced('unknown',0),parent),agentEntry(child,priced('unknown',0))]) {
+    const calls=agentCalls([agentEntry(child,parent),other]);
+    assert.equal(agentTotals(calls).delta,null);
+    assert.match(agentSummary(calls),/460.0k tokens .*comparison unavailable/);
+    assert.doesNotMatch(agentSummary(calls),/cheaper/);
+  }
+  assert.equal(data.parseBranch([subscription],'s')[0].cost,undefined);
 });
