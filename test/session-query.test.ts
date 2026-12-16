@@ -96,16 +96,13 @@ test('local ranking, Jev reranking and adjacent evidence stay within the approve
   assert.ok(stats.savedChars > 0);
 });
 
-test('unauthorized sessions never inherit global provider consent; shadow does not trim', async t => {
+test('sessions inherit the selected provider unless off; shadow does not trim', async t => {
   const {configure, run, prompts, requests, notices} = fixture(t);
-  for (const mode of ['off', 'shadow', 'on']) {
-    configure(mode);
-    assert.deepEqual(featureConfig('sessions').order, []);
-    assert.equal(featureConfig('sessions').mode, 'off');
-    assert.equal((await run()).details.context, 'full');
-  }
+  configure('off');
+  assert.equal((await run()).details.context, 'full');
   assert.equal(requests.length, 0);
-  configure({mode:'shadow', order:['demo']});
+  configure('shadow');
+  assert.deepEqual(featureConfig('sessions').order, ['demo']);
   assert.equal((await run()).details.context, 'full');
   assert.equal(requests.length, 1);
   assert.match(notices.at(-1)!, /^Session retrieval \(shadow\): would save \d+ characters\.$/);

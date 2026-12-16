@@ -249,9 +249,6 @@ export default function memory(pi: ExtensionAPI) {
         if (value === "on" && current !== "on" && config.mode !== "on" && reviewedModel !== resolved.key) {
           return context.ui.notify("Run /memory jev shadow and review a successful recall first.", "warning");
         }
-        if (current === "off" && config.mode === "off" &&
-            !await context.ui.confirm("Enable memory classification for this session?",
-              `Prompts and note summaries may be sent to ${config.order.join(" → ")}.`)) return;
       }
       sessionMode = value;
       reviewedModel = undefined;

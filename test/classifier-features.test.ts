@@ -17,10 +17,10 @@ function isolate(t:TestContext) {
   assert.equal(configPath(),join(dir,'classifier.json'));
 }
 
-test('feature overrides are independent, private by default and fail closed', async t => {
+test('feature overrides are independent and invalid settings fail closed', async t => {
   isolate(t);
   await saveClassifier({order:['demo'],threshold:0.72,outputFilter:'shadow', features:{memory:'shadow',sessions:'shadow',background:{mode:'off',threshold:0.93,timeoutMs:350,order:['other']}}});
-  for (const name of ['sessions','memory','skills'] as const) assert.deepEqual(featureConfig(name).order,[]);
+  for (const name of ['sessions','memory','skills'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
   await setFeatureMode('background','shadow');
   assert.deepEqual(featureConfig('background'),{mode:'shadow',order:['other'],threshold:0.93,timeoutMs:350});
   assert.deepEqual(featureConfig('output'),{mode:'shadow',order:['demo'],threshold:0.72,timeoutMs:2500});
@@ -107,15 +107,15 @@ test('automatic LSP grouping preserves every location and sends only counts', as
   assert.equal(await groupDiagnostics(ctx,lines),lines.join('\n'));
 });
 
-test('automatic defaults skip unauthorized private consumers and honor explicit opt-outs',async t=>{
+test('automatic defaults include all six features and honor explicit opt-outs',async t=>{
   isolate(t);
-  for (const name of ['output','background','orchestrator'] as const) {
+  for (const name of ['output','background','orchestrator','skills','memory','sessions'] as const) {
     assert.equal(featureConfig(name).mode,'auto');
   }
   await saveClassifier({order:['demo'],memory:false,outputFilter:'off',features:{background:'off'}});
   for (const name of ['memory','output','background'] as const) assert.equal(featureConfig(name).mode,'off');
   await saveClassifier({order:['demo']});
-  for (const name of ['memory','skills','sessions'] as const) assert.deepEqual(featureConfig(name).order,[]);
+  for (const name of ['memory','skills','sessions'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
   for (const name of ['output','background'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
   writeFileSync(configPath(),'{');
   assert.equal(featureConfig('output').mode,'off');
@@ -154,7 +154,7 @@ test('validation pins one call per cloud example; no calibration retries or labe
   assert.match(notes.at(-1)!,/FP 0 · FN 12/);
 });
 
-test('all six features share the selected Jev; no private data without consent or fallback on a pin',async t=>{
+test('all six features share the selected Jev; legacy allowlists are retired and private requests never replay',async t=>{
   isolate(t);
   const {features}=await import('../extensions/lib/classifier-config.ts');
   const {classifiers}=await import('../extensions/lib/classifier.ts');
@@ -169,14 +169,15 @@ test('all six features share the selected Jev; no private data without consent o
   }};
   const run=(s:string)=>commands.classifier.handler(s,ctx);
   await saveClassifier({order:['primary','backup'],features:{output:{mode:'auto',order:['backup']}}});
+  for (const name of ['sessions','memory','skills'] as const) {
+    await assert.rejects(classify(ctx,{state:{},questions:{}},AbortSignal.timeout(1000),name));
+    assert.deepEqual(calls.splice(0),['typesafe/jev-1.13']);
+  }
   await run('jev');
   const pinned=classifierConfig()!;
   assert.deepEqual(pinned.order,['primary/typesafe/jev-1.13']);
-  for(const name of ['sessions','memory','skills'] as const) {
-    assert.equal(featureConfig(name).mode,'off');
-    assert.deepEqual(classifiers(ctx,name),[]);
-  }
-  await saveClassifier({...pinned,privateFallback:['primary']});
+  writeFileSync(configPath(),JSON.stringify({...pinned,privateFallback:['backup']}));
+  assert.deepEqual(classifierConfig(),pinned);
   for(const name of features) {
     assert.equal(featureConfig(name).mode,'auto');
     assert.deepEqual(classifiers(ctx,name).map(t=>t.key),pinned.order);
@@ -185,7 +186,7 @@ test('all six features share the selected Jev; no private data without consent o
   assert.deepEqual(calls,['typesafe/jev-1.13']);
   for (const bad of ['feature output shadow backup','local','flash','primary/other','llama.cpp/jev']) {
     await run(bad);
-    assert.deepEqual(classifierConfig(),{...pinned,privateFallback:['primary']});
+    assert.deepEqual(classifierConfig(),pinned);
   }
   registry.splice(1,1);
   for(const name of features) assert.deepEqual(classifiers(ctx,name),[]);

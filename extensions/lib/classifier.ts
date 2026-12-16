@@ -21,7 +21,7 @@ export function classifiers(ctx: ExtensionContext, feature?: Feature, only?: str
   const config = classifierConfig();
   const order = only && config ? [only] : feature ? featureConfig(feature, config).order : config?.order ?? [];
   const seen = new Set<string>();
-  return order.flatMap<{model:ClassifierModel<ClassifierApi>; key:string}>(item => {
+  const targets = order.flatMap<{model:ClassifierModel<ClassifierApi>; key:string}>(item => {
     if (!validTarget(item)) return [];
     const [provider, ...parts] = item.split('/');
     if (seen.has(provider) || !registry?.getModelsOfType) return [];
@@ -33,6 +33,8 @@ export function classifiers(ctx: ExtensionContext, feature?: Feature, only?: str
     seen.add(provider);
     return [{ model, key: `${provider}/${model.id}` }];
   });
+  // Resolve availability first, but never replay these payloads to a second provider.
+  return feature === 'memory' || feature === 'sessions' || feature === 'skills' ? targets.slice(0, 1) : targets;
 }
 
 // Providers may ignore AbortSignal. Stop waiting locally without replaying the request.

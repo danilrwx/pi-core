@@ -72,15 +72,15 @@
 
 ## Configuration
 
-### Jev and provider permissions
+### Jev routing
 
 Jev is the only classifier. It checks eligible output, background events, memory, session excerpts, skill suggestions and ambiguous orchestrator plans. The chat model does not change. Use `/classifier status` to inspect the effective policy for each feature.
 
 - `/classifier jev` pins one available Jev model for all six features. You can also select an exact `provider/model` in `/classifier`. A pin never switches providers.
-- `/classifier auto` restores the default provider order: OpenRouter, then Flant. Missing credentials and unregistered models are skipped. After dispatch, only HTTP 402 permits switching to another configured provider. A timeout or invalid answer leaves ordinary behavior intact.
+- `/classifier auto` restores the default provider order: OpenRouter, then Flant. Missing credentials and unregistered models are skipped. For output, background and orchestrator checks, only HTTP 402 permits switching providers after dispatch. A timeout or invalid answer leaves ordinary behavior intact.
 - Settings are written atomically to `~/.pi/agent/classifier.json`. Credentials stay in Pi. A minimal configuration is `{"order":["openrouter","flant"],"threshold":0.8,"timeoutMs":2500}`. Invalid settings disable inference. Retired CPU-only profiles must be replaced explicitly; a trailing obsolete fallback is ignored.
 
-A model selection does not authorize private data. Memory, sessions and skills need a feature-specific order or an authorized provider in `privateFallback`. A feature order takes precedence. For example, `/classifier feature memory shadow PROVIDER/MODEL` authorizes memory previews for that exact Jev ID. Use the pinned ID if one is set. Even previews can incur charges.
+Memory, sessions and skills use the first available Jev in the configured order without a separate prompt. They never resend a request to another provider, even on HTTP 402. A feature-specific order overrides the global order unless a model is pinned. Older profiles still load; Pi ignores `privateFallback` and removes it on the next settings save. To disable a feature, use `/classifier feature memory off`, for example.
 
 In `auto`, the first valid answer for each feature and policy in this process is a preview. Later eligible decisions can apply. Use `/classifier feature NAME shadow` to keep previewing, `on` after reviewing a successful preview, or `off` to disable. The orchestrator also requires a trusted plan with `jev.allow_public_hint: true` and an ambiguous request. Without an explicit plan mode, it previews the Q80 difficulty estimate. Applying a suggestion requires a reviewed plan; Jev cannot grant permissions. See [flow](../flow/README.md).
 

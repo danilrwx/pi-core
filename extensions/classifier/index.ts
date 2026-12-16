@@ -39,8 +39,6 @@ export default function classifier(pi: ExtensionAPI) {
           return ctx.ui.notify('Use /classifier feature ' + features.join('|') + ' auto|off|shadow|on [provider/model,...]', 'error');
         const current = featureConfig(feature, config);
         const pinned = pinnedModel(config);
-        if (!current.order.length && !providers && mode !== 'off')
-          return ctx.ui.notify(`Private data not authorized. To opt in: /classifier feature ${name} shadow ${pinned ?? 'PROVIDER'}`, 'warning');
         if (providers && pinned && providers !== pinned)
           return ctx.ui.notify('One Jev model is pinned. Use its exact ID for this feature or /classifier auto to unpin.', 'warning');
         const order = providers?.split(',');
@@ -63,7 +61,6 @@ export default function classifier(pi: ExtensionAPI) {
       if (choice === 'status') {
         ctx.ui.notify(features.map(f => {
           const policy = featureConfig(f,config);
-          if (!policy.order.length) return f + ': off · private data not authorized';
           const state = policy.mode === 'auto' ? (preview(f,policy.mode) ? 'auto (preview)' : 'auto (active)') : policy.mode;
           return f + ': ' + (f === 'orchestrator' && !config.features?.orchestrator ? 'plan' : state) + ' · ' + policy.order.join(' → ');
         }).join('\n'), 'info');
@@ -78,8 +75,6 @@ export default function classifier(pi: ExtensionAPI) {
         })) return classifierError(ctx, 'Unknown classifier. Select a registered Jev model. Settings unchanged');
         try { await saveClassifier({...config, order}); }
         catch { return classifierError(ctx, 'Cannot save classifier settings'); }
-        const blocked = features.filter(f => !featureConfig(f,{...config,order}).order.length);
-        if (blocked.length) ctx.ui.notify('No private data permission: ' + blocked.join(', ') + '. Classification skipped.', 'warning');
       }
       const active = classifiers(ctx);
       if (!active.length) return classifierError(ctx, 'No configured Jev model is available');

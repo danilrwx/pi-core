@@ -18,7 +18,7 @@ Run `/reload` in Pi. Open `/usage` and press `8` to see the tools and skills ava
 
 Requires Pi **1.10.0+** and Node.js **22.19+**. Background jobs need Unix. Install language servers and `golangci-lint` only if you use them. No other extension package is required.
 
-> **Using a configured Jev provider?** Eligible checks can make billable requests automatically, including previews. Run `/classifier status` to see which features can use it. [Review the defaults](docs/reference.md#jev-and-provider-permissions).
+> **Using a configured Jev provider?** Eligible checks can make billable requests automatically, including previews. Run `/classifier status` to see which features can use it. [Review the defaults](docs/reference.md#jev-routing).
 
 ## Try it
 
@@ -67,14 +67,30 @@ Need the full log? Use the `/output-original <id>` command shown with the result
 ## What leaves your machine
 
 - **Jev is a classifier, not your chat model.** For shell filtering, it sees counts and fixed questions, not commands or log text. If classification fails, Pi keeps the original result.
-- **Private features need permission.** Memory, session retrieval and skill suggestions require an authorized provider. Depending on the feature, Jev can receive queries and note summaries, short session excerpts or skill metadata. [Data and controls](docs/reference.md#configuration)
+- **Memory, sessions and skills use Jev automatically.** Its provider can differ from your chat provider. It can receive queries and note summaries, short session excerpts or skill metadata. Use `/classifier feature memory off` to disable memory checks. [Data and controls](docs/reference.md#jev-routing)
 - **Side questions are model requests.** `/btw` sends your question with the latest main-session request. It runs no tools and doesn't append the exchange to the main history.
 
-## When a task needs a review gate
+## Orchestrator: from a question to a verified change
 
-For a prepared plan, the optional [orchestrator](flow/README.md) can choose a child model by task difficulty, run work in a separate session and check the result against required evidence. **Finishing a task and accepting its result are separate decisions.** Ordinary chat stays outside this workflow.
+**Which model should do the work, and what would prove it succeeded?** The optional [orchestrator](flow/README.md) runs a prepared plan in a separate session. It can pick a model by difficulty without switching your chat model. Ordinary chat and `task` stay outside the workflow.
 
-Set `MANAGED_FLOW` to the absolute path of a trusted `flow/controller.ts` before starting Pi. Then use `/flow-preset` to choose a preset for new plans. [Setup and example plans (Russian)](flow/README.md#запуск)
+Try a read-only investigation on Linux with `flock`. From an installed local checkout of pi-core, run:
+
+```bash
+export MANAGED_FLOW="$PWD/flow/controller.ts"
+export FLOW_DATA="$PWD/flow/data"
+export FLOW_HOME="$(mktemp -d)"
+cp "$FLOW_DATA/research.json" "$FLOW_HOME/"
+pi
+```
+
+In Pi, choose `/flow-preset current` to use your current model, or keep the default `gpt` subscription ladder. Then ask:
+
+> Call `orchestrate` with `{"plan":"research"}`. What does `wt` do at the repository root? Cite both files and flag anything they don't establish.
+
+The [sample plan](flow/data/research.json) contains just two files. You can compare the answer against the function and its test notes without granting write access.
+
+For a change, prepare a separate plan. Open blocking questions prevent writes. Jev can suggest a difficulty for ambiguous tasks, but it cannot approve edits. **A worker finishing is not acceptance:** each required check needs current evidence for that attempt. [Walk through the write and review steps (Russian)](flow/README.md#запуск)
 
 ## Know the limits
 

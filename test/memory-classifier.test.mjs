@@ -113,16 +113,12 @@ test('live feature changes override session mode, with no unsolicited requests o
     await store.addMemory(f.cwd, {id: `note${i}`, text: `Deploy ${i} ${'x'.repeat(2000)}`,
       description: 'd'.repeat(240), tags: Array.from({length: 12}, (_, n) => `${n}${'t'.repeat(60)}`)});
   }
-  let confirmed = false;
-  f.confirm(() => { confirmed = true; return false; });
-  await f.command('jev shadow');
-  assert.equal(confirmed, true);
+  f.confirm(() => assert.fail('no second permission prompt'));
   const keyword = await f.recall('Deploy');
   assert.ok(keyword.length <= 4000);
   assert.equal(keyword.split('\n- ').length - 1, 5);
   assert.equal(f.requests.length, 0);
-  await f.command('jev off');
-  await f.configure('shadow');
+  await f.command('jev shadow');
   f.answer = relevance(() => 0.1);
   assert.equal(await f.recall('Deploy'), keyword);
   assert.equal(f.requests.length, 1);
@@ -191,14 +187,11 @@ test('conditional notes round-trip, distinguish conditions, and never leak a les
   assert.doesNotMatch(JSON.stringify(f.requests),/private/i);
 });
 
-test('strong rules need authorized Jev approval and a successful preview before automatic injection',async t=>{
+test('strong rules use the selected Jev and a successful preview before automatic injection',async t=>{
   const f = await fixture(t,'off');
   await writeFile(join(process.env.PI_CODING_AGENT_DIR,'classifier.json'),JSON.stringify({order:['demo'],features:{memory:'auto'}}));
   await f.command('rule При сборке пакета => Использовать pnpm');
   assert.match(f.notices.at(-1),/Saved/);
-  assert.equal(await f.recall('При сборке пакета'),undefined);
-  assert.equal(f.requests.length,0);
-  await f.configure('auto');
   f.answer = relevance(() => 0.99);
   assert.equal(await f.recall('При сборке пакета'),undefined);
   assert.match(f.notices.at(-1),/shadow/);

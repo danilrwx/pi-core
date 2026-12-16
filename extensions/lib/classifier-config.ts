@@ -13,7 +13,6 @@ interface FeatureOptions { mode: Mode; order?: string[]; threshold?: number; tim
 export interface ClassifierConfig {
   features?: Partial<Record<Feature, Mode | FeatureOptions>>;
   order: string[];
-  privateFallback?: string[];
   memory?: boolean;
   outputFilter?: 'off' | 'shadow' | 'on';
   threshold?: number;
@@ -28,7 +27,7 @@ export function validTarget(value: string) {
 }
 
 function validate(value: unknown): ClassifierConfig {
-  const c = value as ClassifierConfig;
+  const c = value as ClassifierConfig & {privateFallback?: string[]};
   if (!c || !Array.isArray(c.order) || !c.order.length || c.order.length > 16 ||
       c.order.some(item => typeof item !== 'string' || item.length > 512 || !/^[\w.-]+(?:\/[^\s,\/]+)*$/u.test(item)) ||
       Object.keys(c).some(k => !['order','privateFallback','memory','outputFilter','threshold','timeoutMs','features'].includes(k)) ||
@@ -40,6 +39,8 @@ function validate(value: unknown): ClassifierConfig {
       (c.timeoutMs !== undefined && (!Number.isSafeInteger(c.timeoutMs) || c.timeoutMs < 250 || c.timeoutMs > 60000))) {
     throw new Error('Invalid classifier configuration');
   }
+  // Accept older profiles but omit their obsolete allowlist on the next save.
+  delete c.privateFallback;
   // Only ignore the retired trailing fallback. Never upgrade a local-first profile to paid calls.
   if (c.order.length > 1 && c.order.at(-1) === 'local') c.order = c.order.slice(0,-1);
   if (!c.order.every(validTarget)) throw new Error('Expected Jev provider or model');
@@ -87,18 +88,7 @@ export function featureConfig(name: Feature, config = classifierConfig()): Requi
   const entry = config?.features?.[name];
   const options = typeof entry === 'string' ? {mode:entry} : entry;
   const legacy = name === 'output' ? config?.outputFilter : name === 'memory' && config?.memory !== undefined ? (config.memory ? 'on' : 'off') : undefined;
-  const sensitive = name === 'sessions' || name === 'skills' || name === 'memory';
-  const pinned = pinnedModel(config);
-  const allowed = options?.order ?? config?.privateFallback ?? [];
-  const consent = (id: string) => allowed.includes(id) || allowed.includes(id.split('/')[0]);
-  let order = config?.order ?? [];
-  if (pinned) {
-    // Feature settings may restrict disclosure, never switch a pinned model.
-    if (sensitive && !consent(pinned)) order = [];
-  } else if (options?.order) order = options.order;
-  else if (sensitive && !(name === 'memory' && entry === undefined && config?.memory === true)) {
-    order = order.filter(consent);
-  }
+  const order = config && pinnedModel(config) ? config.order : options?.order ?? config?.order ?? [];
   return {
     mode: config && order.length ? options?.mode ?? legacy ?? 'auto' : 'off',
     order,
