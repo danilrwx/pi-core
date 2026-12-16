@@ -34,9 +34,9 @@ function reportFor(key:string, rows:Observation[], total:number) {
 export async function compare(ctx:ExtensionContext, order:string, timeout:number, validation=false) {
   const samples = validation ? holdout : cases;
   const names = [...new Set(order.split(','))];
-  if (names.length > 4 || names.some(n => !n)) return ctx.ui.notify('Use /classifier compare provider[/model][,...] (up to 4)', 'error');
+  if (names.length > 4 || names.some(n => !n)) return ctx.ui.notify(`Use /jev ${validation ? 'validate' : 'compare'} provider[/model][,...] (up to 4)`, 'error');
   const targets = names.map(name => classifiers(ctx,undefined,name)[0]);
-  if (targets.some(t => !t)) return ctx.ui.notify(`Unavailable: ${names.filter((_,i) => !targets[i]).join(', ')}. Check /classifier status.`, 'error');
+  if (targets.some(t => !t)) return ctx.ui.notify(`Unavailable: ${names.filter((_,i) => !targets[i]).join(', ')}. Check /jev status.`, 'error');
   const unique = [...new Map(targets.map(t => [t.key,t])).values()];
   if (!ctx.hasUI || !await ctx.ui.confirm('Compare classifiers?',
     `Send ${samples.length} fixed synthetic examples each to ${unique.map(t => t.key).join(', ')}? Provider charges may apply.`)) return;

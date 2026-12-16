@@ -60,7 +60,7 @@ export default function memory(pi: ExtensionAPI) {
   let reviewedModel: string | undefined;
   let lastConfig = "";
   function mode(config = featureConfig("memory")): Mode {
-    // A live /classifier change supersedes a session override, including its provider consent.
+    // A live /jev change supersedes a session override, including its provider consent.
     const signature = JSON.stringify(config);
     if (signature !== lastConfig) {
       sessionMode = reviewedModel = undefined;
@@ -267,7 +267,7 @@ export default function memory(pi: ExtensionAPI) {
   }
 
   pi.registerCommand("memory", {
-    description: "Long-term memory: /memory | add <text> | rule <condition> => <lesson> | search <query> | forget <id> | clear project|global | import claude | auto on|off | stats | feedback <scope/id> useful|miss | migrate preview | review [query] | jev shadow|on|off|status|clear-cache",
+    description: "Manage long-term memory and rules",
     getArgumentCompletions: (prefix) => completeArgs(prefix, ["add", "rule", "search", "forget", "clear", "list", "import", "auto", "stats", "feedback", "migrate", "review", "jev"], { migrate: ["preview"], import: ["claude"], auto: ["on", "off"], jev: ["shadow", "on", "off", "status", "clear-cache"] },
       { add: "store a durable fact (project scope)", rule: "store a condition => lesson", search: "find memories", forget: "delete by id", clear: "wipe one scope", list: "list memories", import: "import Claude Code memory", auto: "capture explicit remember requests", stats: "show recalls and explicit feedback", feedback: "rate scope/id useful or miss", migrate: "preview rule candidates without writing", review: "suggest duplicates, contradictions and outdated notes", jev: "Jev summary recall and cache" }),
     handler: async (args, context) => {

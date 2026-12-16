@@ -4,31 +4,39 @@ import { classify } from '../lib/classifier.ts';
 import { applied, hasSample, resetSample } from '../lib/classifier-stats.ts';
 import { preview, policyKey, featureConfig, setFeatureMode } from '../lib/classifier-config.ts';
 
+import { completeFirstWords } from '../lib/complete.ts';
 import { candidate } from './compact.ts';
 
 export default function outputFilter(pi: ExtensionAPI) {
   // Never persist raw output in the session, classifier request or filesystem.
   const originals = new Map<string, {session:string | object; text:string; timer:NodeJS.Timeout}>();
-  pi.registerCommand('output-original', {
-    description: 'Review a recent unfiltered bash result locally: /output-original <id>',
+  pi.registerCommand('output', {
+    description: 'Filter repetitive Bash output or show an original result.',
+    getArgumentCompletions: prefix => completeFirstWords(prefix, ['auto', 'on', 'off', 'shadow', 'status', 'show'], {
+      auto: 'Preview once before filtering', on: 'Enable after preview', off: 'Disable filtering',
+      shadow: 'Preview without changing output', status: 'Show current mode', show: 'Open the original by ID',
+    }),
     async handler(args, ctx) {
-      const original = originals.get(args.trim());
-      if (!original || original.session !== (ctx.sessionManager?.getSessionId() ?? ctx)) {
-        return ctx.ui.notify('Original unavailable or expired.', 'warning');
+      const [mode, id, extra] = args.trim().split(/\s+/);
+      if (mode === 'show') {
+        if (!id || extra) return ctx.ui.notify('Use /output show ID', 'error');
+        const original = originals.get(id);
+        if (!original || original.session !== (ctx.sessionManager?.getSessionId() ?? ctx)) {
+          return ctx.ui.notify('Original unavailable or expired.', 'warning');
+        }
+        await ctx.ui.editor('Original output (edits discarded)', original.text);
+        return;
       }
-      await ctx.ui.editor('Original output (edits discarded)', original.text);
-    },
-  });
-  pi.registerCommand('output-filter', {
-    description: 'Filter repetitive bash results: /output-filter [auto|shadow|on|off]. For generated diffs, end git diff with # overview.',
-    async handler(args, ctx) {
       const config = featureConfig('output');
-      if (!config.order.length) return ctx.ui.notify('Invalid classifier.json. Check /classifier status.', 'error');
-      const mode = args.trim();
-      if (!mode) return ctx.ui.notify(`Output filter: ${config.mode}`, 'info');
-      if (mode !== 'auto' && mode !== 'off' && mode !== 'shadow' && mode !== 'on') return ctx.ui.notify('Use /output-filter auto|shadow|on|off', 'error');
+      if (!config.order.length) return ctx.ui.notify('Invalid classifier.json. Check /jev status.', 'error');
+      if (!id && (!mode || mode === 'status')) {
+        return ctx.ui.notify(`Output filter: ${config.mode}. For generated diffs, end git diff with # overview.`, 'info');
+      }
+      if (id || (mode !== 'auto' && mode !== 'off' && mode !== 'shadow' && mode !== 'on')) {
+        return ctx.ui.notify('Use /output [auto|on|off|shadow|status] or /output show ID', 'error');
+      }
       if (mode === 'on' && config.mode !== 'on' && (config.mode !== 'shadow' || !hasSample('output', policyKey('output')))) {
-        return ctx.ui.notify('Run /output-filter shadow and review a suggestion first.', 'warning');
+        return ctx.ui.notify('Run /output shadow and review a suggestion first.', 'warning');
       }
       await setFeatureMode('output', mode);
       resetSample('output');
@@ -63,7 +71,7 @@ export default function outputFilter(pi: ExtensionAPI) {
         ctx.ui.notify(`${key}: ${compact ? `would omit ${compact.summary}` : 'would keep full output'}. Output unchanged.`, 'info');
       } else if (compact) {
         const id = randomUUID();
-        const output = `${compact.output}\n[Original: /output-original ${id} (last 12, 30 min)]`;
+        const output = `${compact.output}\n[Original: /output show ${id} (last 12, 30 min)]`;
         if (originals.size >= 12) {
           const oldest = originals.keys().next().value!;
           clearTimeout(originals.get(oldest)!.timer);

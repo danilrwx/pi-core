@@ -30,12 +30,12 @@ type GolangciLintConfig = {
 
 type GolangciLintScope = "project" | "global";
 
-type GolangciLintAction = "status" | "enable" | "disable";
+type GolangciLintAction = "status" | "on" | "off";
 
 const COMMAND_ACTIONS: Array<{ value: GolangciLintAction; description: string }> = [
   { value: "status", description: "Show current project/global hook state" },
-  { value: "enable", description: "Enable automatic golangci-lint checks" },
-  { value: "disable", description: "Disable automatic golangci-lint checks" },
+  { value: "on", description: "Enable automatic golangci-lint checks" },
+  { value: "off", description: "Disable automatic golangci-lint checks" },
 ];
 
 const COMMAND_SCOPES: Array<{ value: GolangciLintScope; description: string }> = [
@@ -112,7 +112,7 @@ function getGolangciLintArgumentCompletions(prefix: string): AutocompleteItem[] 
     );
   }
 
-  if (action !== "enable" && action !== "disable") {
+  if (action !== "on" && action !== "off") {
     return null;
   }
 
@@ -441,8 +441,8 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  pi.registerCommand("golangci-lint", {
-    description: "Manage golangci-lint hook: status | enable|disable [project|global]",
+  pi.registerCommand("lint", {
+    description: "Configure automatic Go lint checks",
     getArgumentCompletions: getGolangciLintArgumentCompletions,
     handler: async (args, ctx) => {
       const parts = args.trim().split(/\s+/).filter(Boolean);
@@ -454,15 +454,11 @@ export default function (pi: ExtensionAPI) {
         return;
       }
 
-      const enabledAliases = ["enable", "enabled", "on", "включить"];
-      const disabledAliases = ["disable", "disabled", "off", "выключить", "отключить"];
-      const enabled = enabledAliases.includes(action) ? true : disabledAliases.includes(action) ? false : undefined;
-
-      if (enabled === undefined || (parts[1] && !parseScope(parts[1]))) {
-        sendCommandResult(ctx, "Usage: /golangci-lint status | /golangci-lint enable|disable [project|global]");
+      if ((action !== "on" && action !== "off") || parts.length > 2 || (parts[1] && !parseScope(parts[1]))) {
+        sendCommandResult(ctx, "Usage: /lint status | /lint on|off [project|global]");
         return;
       }
-
+      const enabled = action === "on";
       const configPath = scope === "global" ? getGlobalConfigPath() : getProjectConfigPath(ctx.cwd);
       setEnabledConfig(configPath, enabled);
       refreshActiveState(ctx.cwd);

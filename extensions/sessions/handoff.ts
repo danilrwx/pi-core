@@ -384,7 +384,7 @@ export default function (pi: ExtensionAPI) {
 
 	// /handoff command
 	pi.registerCommand("handoff", {
-		description: "Transfer context to a new focused session (-mode <name>, -model <provider/id>)",
+		description: "Transfer context to a new session",
 		handler: async (args, ctx) => {
 			// Parse optional -mode and -model flags from args
 			const options: HandoffOptions = {};

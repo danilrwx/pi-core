@@ -10,9 +10,9 @@
 |---|---|
 | [`background-jobs`](../extensions/background-jobs) | `background_job`, `monitor`, and `watch_path`. Slow builds and tests move off the current turn; completion arrives as a message, without polling. Unix process groups, private 8 MiB logs, 30-day retention. |
 | [`btw`](../extensions/btw) | `/btw <question>` sends the latest main-session request plus a side question. No tools, no history mutation, 90-second deadline, separate cost status. |
-| [`todo`](../extensions/todo) | `todo_write` plus a persistent panel above the editor. Manual tasks and the current orchestrator stage share a panel. Agent updates never replace the manual list. Press `Ctrl+Shift+T` to toggle. |
+| [`todo`](../extensions/todo) | `todo_write` plus a persistent panel above the editor. Manual tasks and the current orchestrator stage share a panel. Agent updates never replace the manual list. Press `Ctrl+Shift+T` to collapse the panel. `Ctrl+Shift+Y` or `/todos` opens a scrollable view with full goals, models, dependencies, elapsed time and results. Tab jumps between sections. |
 | [`question`](../extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. |
-| [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, classifiers, cache, context and agents (keys 1–9). `/context` and `/cache` open their tabs directly. `/warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
+| [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, Jev, cache, context and agents (keys 1–9). `/context` and `/cache` open their tabs directly. `/cache warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](../extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
 
 ### Context and recovery
@@ -23,7 +23,7 @@
 | [`output`](../extensions/output) | When bash output is truncated to a tail, reads the beginning of the full log (80 lines / 12 KiB) and puts it before the tail. Labels aborted/timed-out bash and codemode output as partial, preserving the streamed text and exit code 130/124. |
 | [`classifier`](../extensions/classifier) | Select Jev providers, preview decisions and compare models. |
 | [`memory`](../extensions/memory) | Claude-compatible Markdown memory with `MEMORY.md` index, project/global scopes, Claude import, secret-aware auto-memory, and optional Jev classifier recall. |
-| [`workspace`](../extensions/workspace) | Checks read fingerprints before edits. File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoint`, `/rewind`, and a confirmation-gated `checkpoint` tool. |
+| [`workspace`](../extensions/workspace) | Checks read fingerprints before edits. File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoints`, `/rewind`, and a confirmation-gated `checkpoint` tool. |
 
 ### Linting, sessions and managed plans
 
@@ -31,7 +31,7 @@
 |---|---|
 | [`golangci-lint`](../extensions/golangci-lint) | Runs `golangci-lint run --fix=false` only for packages containing files the agent actually changed — never the whole module. |
 | [`sessions`](../extensions/sessions) | `/handoff` distills the current conversation into a focused prompt for a fresh session, optionally with a mode or model. `session_query` asks a model about a previous session file. |
-| [`orchestrator`](../extensions/orchestrator) | `orchestrate` runs the [bundled controller](../flow/controller.ts) by default. Keep named plans in `flow/` under the Pi agent directory (mode `0700`), or set `FLOW_HOME` to an absolute private directory. Only override `MANAGED_FLOW` with a trusted absolute `controller.ts` path. Use `/flow-preset` for new plans in this session. `/flow-preset gpt` requires a ChatGPT subscription, not an API key. Explicit plan settings take priority. [Parallel stages](../flow/README.md#параллельная-работа) can make additional model calls; set `"parallel": false` in the plan for a single session per stage. |
+| [`orchestrator`](../extensions/orchestrator) | `delegate` batches 1–8 read-only analyses from chat (up to three concurrent, two minutes total). The parent supplies context and can attach up to four successful `bash` text results from this request by exact command (64 KiB each, no replay). Findings are not acceptance evidence. `orchestrate` runs the [bundled controller](../flow/controller.ts) by default. Keep named plans in `flow/` under the Pi agent directory (mode `0700`), or set `FLOW_HOME` to an absolute private directory. Only override `MANAGED_FLOW` with a trusted absolute `controller.ts` path. Use `/agents` for delegation and new plans in this session. `/agents gpt` requires a ChatGPT subscription, not an API key. Explicit plan settings take priority. [Parallel stages](../flow/README.md#параллельная-работа) can make additional model calls; set `"parallel": false` in the plan for a single session per stage. |
 
 ---
 
@@ -42,22 +42,22 @@
 | Command | Extension | Purpose |
 |---|---|---|
 | `/jobs` | background-jobs | List jobs and file watches; choose one to stop. |
-| `/flow-preset [name]` | orchestrator | Choose a preset for new plans in this session. |
-| `/output-original <id>` | output | Open a recent unfiltered result. |
+| `/agents [name]` | orchestrator | Choose a preset for delegation and new plans in this session. Use `/agents status` to see the preset, parent and concurrency. `/agents settings` limits each team to 1–3 concurrent agents; `/agents usage` opens the Agents tab. Use `/agents model [provider/id]` to select and confirm one model for this session without saving it. `new`, `edit` and `delete` open the builder. Save 1–5 models in `flow-presets.json` under the Pi agent directory. A single model handles every difficulty without thresholds. Each step pins a provider and model. OpenAI and Codex require a subscription; other providers may bill per call. Custom routes never fall back to the chat model. |
+| `/output show <id>` | output | Open a recent unfiltered result. |
 | `/btw <question> \| cancel` | btw | Ask a side question, or cancel the active one. |
 | `/todos [clear \| collapse \| expand]` | todo | Show the full list and agent progress. Clearing the panel does not cancel work. |
-| `/classifier feature NAME auto \| shadow \| on \| off [ORDER]` | classifier | Override one feature, optionally pinning its providers. |
-| `/classifier [status \| auto \| jev \| provider/model,...]` | classifier | Select a classifier and save the order for future sessions. |
+| `/jev feature NAME auto \| shadow \| on \| off [ORDER]` | classifier | Override one feature, optionally pinning its providers. |
+| `/jev [status \| auto \| pin \| provider/model,...]` | classifier | Select a classifier and save the order for future sessions. |
 | `/memory [add \| rule \| stats \| feedback \| migrate preview \| search \| forget \| clear \| list \| import \| auto \| review \| jev]` | memory | Manage long-term memory. |
-| `/checkpoint [list \| restore \| on \| off]` | workspace | Manage code snapshots. |
+| `/checkpoints [status \| list \| restore \| on \| off]` | workspace | Manage code snapshots. |
 | `/rewind` | workspace | Restore code and optionally rewind the conversation tree. |
-| `/output-filter [auto \| shadow \| on \| off]` | output | Review or apply classifier suggestions for repetitive shell output. |
+| `/output [status \| auto \| shadow \| on \| off]` | output | Review or apply classifier suggestions for repetitive shell output. |
 | `/cache [clear]` | usage | Open tab 7 or clear this session’s cache history. |
-| `/warming [status \| on \| off]` | usage | Cache-warming policy and budget. |
-| `/usage` | usage | Switch tabs with `1`–`9` or the arrow keys. |
-| `/read-watch [on \| off]` | workspace | Enable or disable stale-read protection. |
+| `/cache warming [status \| on \| off]` | usage | Cache-warming policy and budget. |
+| `/usage [session \| today \| week \| month \| all \| jev \| cache \| context \| agents]` | usage | Switch tabs with `1`–`9` or the arrow keys. |
+| `/guards [status \| on \| off]` | workspace | Enable or disable stale-read protection. |
 | `/notify [on \| off \| status]` | notify | Terminal notifications. |
-| `/golangci-lint [status \| enable \| disable] [project \| global]` | golangci-lint | Manage the lint hook. |
+| `/lint [status \| on \| off] [project \| global]` | golangci-lint | Manage the lint hook. |
 | `/handoff [-mode <name>] [-model <provider/id>] <goal>` | sessions | Start a focused follow-up session. |
 | `/lsp` | code-intelligence | LSP status and hook mode. |
 | `/context` | usage | Open tab 8: context, active tools and skills. |
@@ -74,15 +74,15 @@
 
 ### Jev routing
 
-Jev is the only classifier. It checks eligible output, background events, memory, session excerpts, skill suggestions and ambiguous orchestrator plans. The chat model does not change. Use `/classifier status` to inspect the effective policy for each feature.
+Jev is the only classifier. It checks eligible output, background events, memory, session excerpts, skill suggestions and ambiguous orchestrator plans. The chat model does not change. Use `/jev status` to inspect the effective policy for each feature.
 
-- `/classifier jev` pins one available Jev model for all six features. You can also select an exact `provider/model` in `/classifier`. A pin never switches providers.
-- `/classifier auto` restores the default provider order: OpenRouter, then Flant. Missing credentials and unregistered models are skipped. For output, background and orchestrator checks, only HTTP 402 permits switching providers after dispatch. A timeout or invalid answer leaves ordinary behavior intact.
+- `/jev pin` pins one available Jev model for all six features. You can also select an exact `provider/model` in `/jev`. A pin never switches providers.
+- `/jev auto` restores the default provider order: OpenRouter, then Flant. Missing credentials and unregistered models are skipped. For output, background and orchestrator checks, only HTTP 402 permits switching providers after dispatch. A timeout or invalid answer leaves ordinary behavior intact.
 - Settings are written atomically to `~/.pi/agent/classifier.json`. Credentials stay in Pi. A minimal configuration is `{"order":["openrouter","flant"],"threshold":0.8,"timeoutMs":2500}`. Invalid settings disable inference. Retired CPU-only profiles must be replaced explicitly; a trailing obsolete fallback is ignored.
 
-Memory, sessions and skills use the first available Jev in the configured order without a separate prompt. They never resend a request to another provider, even on HTTP 402. A feature-specific order overrides the global order unless a model is pinned. Older profiles still load; Pi ignores `privateFallback` and removes it on the next settings save. To disable a feature, use `/classifier feature memory off`, for example.
+Memory, sessions and skills use the first available Jev in the configured order without a separate prompt. They never resend a request to another provider, even on HTTP 402. A feature-specific order overrides the global order unless a model is pinned. Older profiles still load; Pi ignores `privateFallback` and removes it on the next settings save. To disable a feature, use `/jev feature memory off`, for example.
 
-In `auto`, the first valid answer for each feature and policy in this process is a preview. Later eligible decisions can apply. Use `/classifier feature NAME shadow` to keep previewing, `on` after reviewing a successful preview, or `off` to disable. The orchestrator also requires a trusted plan with `jev.allow_public_hint: true` and an ambiguous request. Without an explicit plan mode, it previews the Q80 difficulty estimate. Applying a suggestion requires a reviewed plan; Jev cannot grant permissions. See [flow](../flow/README.md).
+In `auto`, the first valid answer for each feature and policy in this process is a preview. Later eligible decisions can apply. Use `/jev feature NAME shadow` to keep previewing, `on` after reviewing a successful preview, or `off` to disable. The orchestrator also requires a trusted plan with `jev.allow_public_hint: true` and an ambiguous request. Without an explicit plan mode, it previews the Q80 difficulty estimate. Applying a suggestion requires a reviewed plan; Jev cannot grant permissions. See [flow](../flow/README.md).
 
 ### Memory and retrieval
 
@@ -104,19 +104,19 @@ The comparison uses each call’s uncached input, output, cache reads and writes
 
 ### Synthetic checks
 
-The [Jev benchmarks](../benchmarks/jev/) load only when requested. `/classifier benchmark tasks` replays the task rules offline. All provider probes require confirmation and use synthetic cases, not chat history. They do not change routing.
+The [Jev benchmarks](../benchmarks/jev/) load only when requested. `/jev benchmark tasks` replays the task rules offline. All provider probes require confirmation and use synthetic cases, not chat history. They do not change routing.
 
-- `/classifier compare ORDER` checks 48 bilingual cases per target. `/classifier validate ORDER` uses 24 separate examples. Both report false positives and negatives at 0.5 and 0.8.
-- `/classifier benchmark [PROVIDER[/MODEL]]` checks 120 feature decisions and 40 passage choices on one Jev model. It stops on the first failure and reports coverage separately from accuracy.
-- `/classifier benchmark quantiles [PROVIDER [FIRST]]` compares two difficulty prompts and nine quantiles (0.30–0.95) from one response per synthetic hint. It reports exact, under- and overestimation counts separately for development (100) and validation (200, including the 40 battery cases). No live thresholds change. A confirmed Jev run sends at most 300 requests.
-- `/classifier benchmark battery [PROVIDER [FIRST]]` tests 40 synthetic tasks (four per language and difficulty). Each request shares one public hint across ten questions. Mu rescales a four-level score; Distill maps the winning step and mistake cost. Both are approximations, not upstream policies. Expected and quantile (75th percentile) use the five-way choice distribution, not score confidence. Hybrid combines flags and local rules. Exact and within-one counts use rounded predictions; MAE uses unrounded values. Expert FN and FP count missed and spurious top-level assignments. Same confirmation and continuation rules as below.
-- `/classifier benchmark prompts [PROVIDER [FIRST]]` compares the original routing question, Russian wording and the same Russian options in a different order. It also checks five difficulty levels and compares two blocker prompts. These are frozen experiments, not live routing policy. The 200 task hints and 60 blocker hints are synthetic. The first configured Jev model is used unless overridden. Confirmation allows up to 260 requests without retries or fallback. `FIRST` is a one-based start index. If a call times out, skip its index rather than retrying it. External benchmark calls have a timeout of at least 15 seconds. Only complete responses are scored. A missing provider charge is not a zero cost.
+- `/jev compare ORDER` checks 48 bilingual cases per target. `/jev validate ORDER` uses 24 separate examples. Both report false positives and negatives at 0.5 and 0.8.
+- `/jev benchmark [PROVIDER[/MODEL]]` checks 120 feature decisions and 40 passage choices on one Jev model. It stops on the first failure and reports coverage separately from accuracy.
+- `/jev benchmark quantiles [PROVIDER [FIRST]]` compares two difficulty prompts and nine quantiles (0.30–0.95) from one response per synthetic hint. It reports exact, under- and overestimation counts separately for development (100) and validation (200, including the 40 battery cases). No live thresholds change. A confirmed Jev run sends at most 300 requests.
+- `/jev benchmark battery [PROVIDER [FIRST]]` tests 40 synthetic tasks (four per language and difficulty). Each request shares one public hint across ten questions. Mu rescales a four-level score; Distill maps the winning step and mistake cost. Both are approximations, not upstream policies. Expected and quantile (75th percentile) use the five-way choice distribution, not score confidence. Hybrid combines flags and local rules. Exact and within-one counts use rounded predictions; MAE uses unrounded values. Expert FN and FP count missed and spurious top-level assignments. Same confirmation and continuation rules as below.
+- `/jev benchmark prompts [PROVIDER [FIRST]]` compares the original routing question, Russian wording and the same Russian options in a different order. It also checks five difficulty levels and compares two blocker prompts. These are frozen experiments, not live routing policy. The 200 task hints and 60 blocker hints are synthetic. The first configured Jev model is used unless overridden. Confirmation allows up to 260 requests without retries or fallback. `FIRST` is a one-based start index. If a call times out, skip its index rather than retrying it. External benchmark calls have a timeout of at least 15 seconds. Only complete responses are scored. A missing provider charge is not a zero cost.
 
 ### Output filtering
 
-The output filter defaults to `auto`. Use `/output-filter shadow` for manual review and `/output-filter on` after a successful preview. The classifier gets counts, not commands or log text. Automatic LSP reports can group repeated messages while retaining every position. Explicit LSP calls are unchanged.
+The output filter defaults to `auto`. Use `/output shadow` for manual review and `/output on` after a successful preview. The classifier gets counts, not commands or log text. Automatic LSP reports can group repeated messages while retaining every position. Explicit LSP calls are unchanged.
 
-Only successful, complete, top-level bash results with at least 512 characters of potential savings qualify. The filter can collapse consecutive identical lines and increasing percentage updates. For simple test, build and install commands it also recognizes passing Go, Node and Rust test lines, Cargo and CMake build steps, successful npm, Go and Cargo downloads, npm timings and selected Cargo fingerprint traces. Additional candidates include git status, repeated lint findings, healthy kubectl/Helm output and successful CI steps. Generated diff lines qualify only with an explicit trailing `# overview` on `git diff`. Use `/output-original <id>` for the last 12 shortened bash results in this session (memory only, 30 minutes). Other diagnostics stay visible. A single classifier request asks separately about each detected category. Each approved run keeps its first and last lines and an omission count. Low-confidence categories stay intact. A failed or incomplete response preserves the entire result. It never rewrites commands. Use codemode for exact programmatic output.
+Only successful, complete, top-level bash results with at least 512 characters of potential savings qualify. The filter can collapse consecutive identical lines and increasing percentage updates. For simple test, build and install commands it also recognizes passing Go, Node and Rust test lines, Cargo and CMake build steps, successful npm, Go and Cargo downloads, npm timings and selected Cargo fingerprint traces. Additional candidates include git status, repeated lint findings, healthy kubectl/Helm output and successful CI steps. Generated diff lines qualify only with an explicit trailing `# overview` on `git diff`. Use `/output show <id>` for the last 12 shortened bash results in this session (memory only, 30 minutes). Other diagnostics stay visible. A single classifier request asks separately about each detected category. Each approved run keeps its first and last lines and an omission count. Low-confidence categories stay intact. A failed or incomplete response preserves the entire result. It never rewrites commands. Use codemode for exact programmatic output.
 
 ## Environment
 

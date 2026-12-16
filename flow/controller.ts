@@ -67,7 +67,7 @@ async function begin(plan: Plan, old?: Run): Promise<Run> {
   ensure(plan.parallel === undefined || typeof plan.parallel === 'boolean', 'invalid parallel mode');
   ensure(plan.effort === undefined || efforts.includes(plan.effort), 'invalid effort');
   const catalog = process.env.FLOW_CATALOG ? JSON.parse(process.env.FLOW_CATALOG) : undefined;
-  const ladder = ladderFor(plan, catalog, old?.ladder);
+  const ladder = ladderFor(plan, catalog, old?.ladder, process.env.FLOW_CUSTOM_PRESETS ? JSON.parse(process.env.FLOW_CUSTOM_PRESETS) : undefined);
   const started = now();
   const limits = process.send && process.env.FLOW_CLASSIFIER ? JSON.parse(process.env.FLOW_CLASSIFIER) : undefined;
   const [selected, routing] = await route(plan, plan.jev ?? {}, limits);
@@ -132,7 +132,7 @@ function stageFor(s: Run) {
   const team = split ? {files, ladder:s.ladder, write:role === 'executor' ? contract!.scope.write : [],
     brief: JSON.stringify({...context, tools:undefined, files:Object.keys(files)})} : undefined;
   return {token, role, team, tier:complexity.tier, difficulty:complexity.difficulty, effort:plan.effort,
-    ...target, prompt, seconds:Math.max(1, Math.floor(s.deadline-now()))};
+    ...target, ...(s.ladder.custom ? {customPreset:s.ladder.preset, provider:choice.provider} : {}), prompt, seconds:Math.max(1, Math.floor(s.deadline-now()))};
 }
 
 function receive(s: Run, request: Request): Run {

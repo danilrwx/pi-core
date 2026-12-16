@@ -44,7 +44,7 @@ export async function benchmark(ctx: ExtensionContext, provider = '', timeout = 
   if (!ctx.hasUI || ctx.signal?.aborted) return;
   const target = classifiers(ctx, undefined, provider.trim() || undefined)[0];
   if (!target) {
-    return ctx.ui.notify('Choose an available Jev model: /classifier benchmark [PROVIDER[/MODEL]].', 'warning');
+    return ctx.ui.notify('Choose an available Jev model: /jev benchmark [PROVIDER[/MODEL]].', 'warning');
   }
   if (!await ctx.ui.confirm('Benchmark Jev?',
     `Send ${dataset.length} synthetic requests to ${target.key}? Provider charges may apply.`)) return;

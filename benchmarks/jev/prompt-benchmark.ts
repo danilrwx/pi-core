@@ -57,7 +57,7 @@ export async function benchmarkPrompts(ctx: ExtensionContext, args: string, time
   const [provider,from,extra] = args.trim().split(/\s+/);
   const first = from ? Number(from) : 1;
   if (extra || !Number.isSafeInteger(first) || first < 1 || first > samples.length)
-    return ctx.ui.notify(`Use benchmark ${suite} [PROVIDER [FIRST]] with a one-based task number.`, 'warning');
+    return ctx.ui.notify(`Use /jev benchmark ${suite} [PROVIDER [FIRST]] with a one-based task number.`, 'warning');
   const cases = samples.slice(first-1);
   const target = classifiers(ctx,undefined,provider || undefined)[0];
   if (!target) return ctx.ui.notify('Choose an available Jev model.', 'warning');

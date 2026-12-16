@@ -17,9 +17,9 @@ function price(model:Model, usage:Usage) {
   return Number.isFinite(cost.total) ? cost.total : null;
 }
 
-export function agentRecord(meta:Omit<Meta,'parent'>, model:Model, parent:Model, usage:Usage):RecordUsage {
-  const priceAt = (target:Model) => meta.subscription ? null : price(target, usage);
-  const note = {...meta, parent:`${parent.provider}/${parent.id}`, price:priceAt(model), baseline:priceAt(parent)};
+export function agentRecord(meta:Omit<Meta,'parent'>, model:Model, parent:Model, usage:Usage, parentSubscription = meta.subscription):RecordUsage {
+  const note = {...meta, parent:`${parent.provider}/${parent.id}`, price:meta.subscription ? null : price(model, usage),
+    baseline:parentSubscription ? null : price(parent, usage)};
   return {kind:AGENT_USAGE, provider:model.provider, model:model.id, usage, note:JSON.stringify(note)};
 }
 

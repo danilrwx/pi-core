@@ -14,6 +14,10 @@ function comparison(t:ReturnType<typeof agentTotals>) {
 export function agentSpending(calls:AgentCall[]) {
   const t = agentTotals(calls);
   if (calls.every(c=>c.subscription)) return tokens(t.tokens)+' tokens · subscription';
+  if (calls.some(c=>c.subscription)) {
+    const api = agentTotals(calls.filter(c=>!c.subscription));
+    return (api.billed === null ? 'est. '+money(api.price) : 'billed '+money(api.billed))+' + subscription';
+  }
   const amount = t.billed === null ? 'est. '+money(t.price) : 'billed '+money(t.billed);
   return t.delta == null ? amount : amount+' · '+comparison(t)+' vs parent rates';
 }
@@ -23,6 +27,7 @@ export function agentSummary(calls:AgentCall[]) {
   const counts = `${t.agents} agent${t.agents === 1 ? "" : "s"} · ${t.calls} call${t.calls === 1 ? "" : "s"} · ${tokens(t.tokens)} tokens`;
   const billed = t.billed === null ? "" : ` · billed ${money(t.billed)}`;
   if (calls.every(c => c.subscription)) return counts + " · subscription";
+  if (calls.some(c=>c.subscription)) return counts + ' · ' + agentSpending(calls) + ' · rate comparison unavailable';
   return `${counts}${billed} · est. ${money(t.price)} · ${comparison(t)} vs parent rates`;
 }
 

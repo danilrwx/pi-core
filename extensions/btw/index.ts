@@ -34,7 +34,7 @@ export default function btw(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("btw", {
-    description: "Ask a side question about the main session (runs no tools, not saved to history)",
+    description: "Ask a side question without tools or history",
     getArgumentCompletions: (argument) => completeFirstWords(argument, ["cancel"],
       { cancel: "stop the running side question" }),
     handler: async (args, ctx) => {

@@ -14,7 +14,7 @@ export default function readWatch(pi: ExtensionAPI) {
   const pending = new Set<string>();
   const reads = new Map<string, ObservedFile>();
   const writes = new Map<string, string>();
-  const status = () => context?.ui.setStatus("read-watch", enabled ? undefined : "read-watch off");
+  const status = () => context?.ui.setStatus("read-watch", enabled ? undefined : "guards off");
   const save = (record: ObservedFile) => pi.appendEntry(ENTRY, record);
   function dispose() {
     epoch++;
@@ -99,13 +99,14 @@ export default function readWatch(pi: ExtensionAPI) {
     }
     status();
   });
-  pi.registerCommand("read-watch", {
-    description: "Show watched read files, or enable/disable with /read-watch on|off",
-    getArgumentCompletions: (argument) => completeFirstWords(argument, ["on", "off"],
+  pi.registerCommand("guards", {
+    description: "Protect edits against stale file reads",
+    getArgumentCompletions: (argument) => completeFirstWords(argument, ["status", "on", "off"],
       { on: "track reads and block stale edits", off: "disable read tracking" }),
     handler: async (args, ctx) => {
       if (args.trim() === "off") { enabled = false; dispose(); status(); return; }
       if (args.trim() === "on") { enabled = true; await restore({}, ctx); return; }
+      if (args.trim() && args.trim() !== "status") return ctx.ui.notify("Use /guards status|on|off", "warning");
       const files = tracker?.records() ?? [];
       ctx.ui.notify(`${enabled ? "On" : "Off"}; ${files.length} read files tracked\n${files.slice(0, 30).map((record) => record.path).join("\n")}`, "info");
     },

@@ -53,7 +53,8 @@ export function parseTasks(reply: string, writable: string[]): Task[] {
 }
 
 export async function runTasks<T>(tasks: Task[], run: (task: Task, dependencies: Map<string, T>, signal: AbortSignal) => Promise<T>,
-  signal: AbortSignal): Promise<Map<string, T>> {
+  signal: AbortSignal, concurrency = 3): Promise<Map<string, T>> {
+  if (![1,2,3].includes(concurrency)) throw new Error('Invalid agent concurrency');
   const failure = new AbortController();
   const stop = AbortSignal.any([signal, failure.signal]);
   const results = new Map<string, T>();
@@ -72,7 +73,7 @@ export async function runTasks<T>(tasks: Task[], run: (task: Task, dependencies:
   // Recheck readiness after each completion, not after a whole batch.
   while (pending.size && !stop.aborted) {
     for (const task of pending) {
-      if (running.size >= 3 || stop.aborted) break;
+      if (running.size >= concurrency || stop.aborted) break;
       if (!task.dependsOn.every(id => results.has(id))) continue;
       pending.delete(task);
       const work = execute(task).finally(() => running.delete(work));

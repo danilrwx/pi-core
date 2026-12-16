@@ -44,7 +44,7 @@ export default function notify(pi: ExtensionAPI) {
     send("pi", "Ready for input");
   });
   pi.registerCommand("notify", {
-    description: "Terminal notification when the agent is ready: /notify on|off|status",
+    description: "Configure terminal notifications",
     getArgumentCompletions: (prefix) => completeArgs(prefix, ["on", "off", "status"], {},
       { on: "notify when ready", off: "disable notifications", status: "show current state" }),
     handler: async (args, context) => {

@@ -63,10 +63,11 @@ export function readProgress(value:unknown, session:string):FlowProgress|undefin
     const rows = flow.rows.map(r=>{
       if (!['pending','ready','running','completed','cancelled','failed','blocked'].includes(r.status) ||
           r.started!==undefined && !time(r.started) || r.ended!==undefined && !time(r.ended)) throw new Error('Invalid progress');
-      return {id:label(r.id,64), role:label(r.role,48), status:r.status, goal:r.goal ? label(r.goal) : undefined,
+      return {id:label(r.id,64), role:label(r.role,48), model:r.model ? label(r.model,80) : undefined, status:r.status, goal:r.goal ? label(r.goal,2000) : undefined,
+        summary:r.summary ? label(r.summary,4000) : undefined,
         dependsOn:r.dependsOn?.slice(0,8).map(id=>label(id,64)),started:r.started,ended:r.ended};
     });
     return {session,plan:label(flow.plan,80),phase:label(flow.phase,64),started:flow.started,ended:flow.ended,
-      spending:flow.spending ? label(flow.spending) : undefined, rows};
+      reason:flow.reason ? label(flow.reason) : undefined, spending:flow.spending ? label(flow.spending) : undefined, rows};
   } catch { return; }
 }

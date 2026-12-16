@@ -122,3 +122,34 @@ test('external cancellation before and during execution, then an independent inv
   const results = await runTasks(tasks, async ({id}) => id, signal());
   assert.deepEqual([...results], [['a', 'a'], ['b', 'b']]);
 });
+
+
+test('session limits constrain independent agents without changing the graph', async () => {
+  for (const limit of [1,2]) {
+    let peak = 0, active = 0;
+    const result = await runTasks([task('a'),task('b'),task('c')],async t=>{
+      peak = Math.max(peak,++active);
+      await new Promise(resolve=>setImmediate(resolve));
+      active--;
+      return t.id;
+    },signal(),limit);
+    assert.equal(result.size,3);
+    assert.equal(peak,limit);
+  }
+  await assert.rejects(runTasks([],async()=>{},signal(),4),/concurrency/);
+});
+
+test('an invalid reply fails only its author, the interrupted sibling is cancelled', async()=>{
+  const {runTeam} = await import('../extensions/orchestrator/team.ts');
+  const {ladderFor} = await import('../flow/ladder.ts');
+  const last = new Map<string,string>();
+  const result = await runTeam({seconds:120,tasks:[task('A'),task('B')]},
+    {files:{},brief:'review',write:[],ladder:ladderFor({model_preset:'current'})},signal(),
+    async (stage,stop)=>{
+      if(stage.taskId==='A') return {reply:'invalid',usage:{}} as any;
+      return new Promise((_,reject)=>stop.addEventListener('abort',()=>reject(stop.reason),{once:true}));
+    },(id,_role,status)=>last.set(id,status));
+  assert.equal(result.teamStop?.reason,'A: Invalid agent response');
+  assert.equal(last.get('A'),'failed');
+  assert.equal(last.get('B'),'cancelled');
+});

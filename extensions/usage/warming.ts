@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 export interface WarmingInput {
   now: number;
@@ -61,17 +61,14 @@ export default function cacheWarming(pi: ExtensionAPI) {
     return { action };
   });
 
-  pi.registerCommand("warming", {
-    description: "Prompt-cache warming policy: /warming status | on | off (requires cacheWarming: idle)",
-    handler: async (args, context) => {
-      const action = args.trim() || "status";
-      if (action === "on" || action === "off") enabled = action === "on";
-      context.ui.notify([
-        `Cache warming policy: ${enabled ? "on" : "off"}`,
-        `idle window: ${Math.round(maxIdleMs / 60_000)} min · idle budget: $${maxIdleCost.toFixed(2)} · min savings: $${minSavings.toFixed(3)}`,
-        `spent this idle window: $${warmSpent.toFixed(4)} · active: ${active ? "yes" : "no"}`,
-        "Pi setting cacheWarming must be \"idle\" and the model must declare promptCache.",
-      ].join("\n"), "info");
-    },
-  });
+  return function warming(action: string, context: ExtensionCommandContext) {
+    if (action === "on" || action === "off") enabled = action === "on";
+    else if (action !== "status") return context.ui.notify("Usage: /cache warming [status|on|off]", "warning");
+    context.ui.notify([
+      `Cache warming policy: ${enabled ? "on" : "off"}`,
+      `idle window: ${Math.round(maxIdleMs / 60_000)} min · idle budget: $${maxIdleCost.toFixed(2)} · min savings: $${minSavings.toFixed(3)}`,
+      `spent this idle window: $${warmSpent.toFixed(4)} · active: ${active ? "yes" : "no"}`,
+      "Pi setting cacheWarming must be \"idle\" and the model must declare promptCache.",
+    ].join("\n"), "info");
+  };
 }

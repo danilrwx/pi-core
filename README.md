@@ -14,11 +14,11 @@
 pi install git:github.com/danilrwx/pi-core.git
 ```
 
-Run `/reload` in Pi. Open `/usage` and press `8` to see the tools and skills available in your session.
+Run `/reload` in Pi. Open `/context` to see the tools and skills available in your session.
 
 Requires Pi **1.10.0+** and Node.js **22.19+**. Background jobs need Unix. Install language servers and `golangci-lint` only if you use them. No other extension package is required.
 
-> **Using a configured Jev provider?** Eligible checks can make billable requests automatically, including previews. Run `/classifier status` to see which features can use it. [Review the defaults](docs/reference.md#jev-routing).
+> **Using a configured Jev provider?** Eligible checks can make billable requests automatically, including previews. Run `/jev status` to see which features can use it. [Review the defaults](docs/reference.md#jev-routing).
 
 ## Try it
 
@@ -50,11 +50,11 @@ Ready for a fresh session? Give it a specific goal:
 |---|---|---|
 | Understand a large file | `index` · `lsp` | Declarations and line ranges first, then definitions, references and diagnostics. |
 | Keep working during a build | `background_job` · `monitor` · `/jobs` | Completion messages, private logs and a way to stop the job. |
-| Find the useful part of a log | `/output-filter` · `/output-original` | Condensed runs of routine output with a link back to the original. |
-| Catch an edit made elsewhere | `/read-watch` | A stale-read check before Pi edits a file it read earlier. |
-| Back out a change | `/checkpoint list` · `/rewind` | Restore tracked file edits, with the option to rewind the conversation too. |
+| Find the useful part of a log | `/output` · `/output show` | Condensed runs of routine output with a link back to the original. |
+| Catch an edit made elsewhere | `/guards` | A stale-read check before Pi edits a file it read earlier. |
+| Back out a change | `/checkpoints list` · `/rewind` | Restore tracked file edits, with the option to rewind the conversation too. |
 | Recover an earlier decision | `session_query` · `/memory search` | Ask about a previous session or search your Markdown notes. |
-| See where the budget went | `/usage` | Five time ranges, classifier activity (`6`), cache history (`7`), context (`8`) and agent costs (`9`). |
+| See where the budget went | `/usage` | Five time ranges, Jev activity, cache history, context and agent costs. Try `/usage today` or `/usage agents`. |
 
 [All 14 bundled extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/)
 
@@ -62,17 +62,25 @@ Ready for a fresh session? Give it a specific goal:
 
 The banner shows a synthetic `node --test` run through the [output formatter](extensions/output/compact.ts). With filtering active and the category approved, **100 passing test lines become three**: the first result, an omission count and the last result. The summary stays visible. Failed commands bypass this filter.
 
-Need the full log? Use the `/output-original <id>` command shown with the result. Pi keeps the last 12 originals in memory for up to 30 minutes. Try `/output-filter shadow` to preview suggestions without changing the output.
+Need the full log? Use the `/output show <id>` command shown with the result. Pi keeps the last 12 originals in memory for up to 30 minutes. Try `/output shadow` to preview suggestions without changing the output.
 
 ## What leaves your machine
 
 - **Jev is a classifier, not your chat model.** For shell filtering, it sees counts and fixed questions, not commands or log text. If classification fails, Pi keeps the original result.
-- **Memory, sessions and skills use Jev automatically.** Its provider can differ from your chat provider. It can receive queries and note summaries, short session excerpts or skill metadata. Use `/classifier feature memory off` to disable memory checks. [Data and controls](docs/reference.md#jev-routing)
+- **Memory, sessions and skills use Jev automatically.** Its provider can differ from your chat provider. It can receive queries and note summaries, short session excerpts or skill metadata. Use `/jev feature memory off` to disable memory checks. [Data and controls](docs/reference.md#jev-routing)
 - **Side questions are model requests.** `/btw` sends your question with the latest main-session request. It runs no tools and doesn't append the exchange to the main history.
 
 ## Orchestrator: from a question to a verified change
 
-**Which model should do the work, and what would prove it succeeded?** The built-in [orchestrator](flow/README.md) runs a prepared plan in a separate session. It can pick a model by difficulty without switching your chat model. Ordinary chat and `task` stay outside the workflow.
+**Ask for a review in plain language.** For example: “Review MR 969 for correctness and missing tests.” The chat model can fetch the diff, call `delegate` with independent questions, then check the findings itself. No plan file or extra planner call is needed. The model decides when to delegate; a checklist alone does not start agents.
+
+Delegation is read-only and can use additional model calls. Choose a session preset with `/agents` (default: `gpt` with a ChatGPT subscription). Agents see only the supplied context, selected command results and dependency reports. They cannot rerun commands. Simple questions and explicit `task` calls stay on their usual path.
+
+**Use one model for this session.** Run `/agents model`, choose a provider and model, and confirm. This applies to `delegate` and new plans without changing the chat model or saving a preset. Explicit plan settings take priority.
+
+**Save a model preset.** Run `/agents new` and pick 1–5 models from lightest to strongest. For multiple models, preview the difficulty thresholds. Mix providers if you want to send routine work to one provider and reserve a subscription for harder tasks. Only the selected agents receive their task data. Use `/agents` to switch, edit or delete a preset. `/agents settings` sets the concurrency limit (1–3 agents per team). Saved ladders persist; selection is per session.
+
+**For changes that need approval and verification**, use `orchestrate` with a [prepared plan](flow/README.md). Both paths pick models by difficulty without switching your chat model.
 
 Split work by **what you can verify independently**, not by file. Keep a fix and its regression test in one plan. Give an unresolved question its own research plan. For larger stages, a planner splits the work into up to eight tasks. **Up to three agents run at once.** A dependent task sees the findings and staged edits it needs before it starts. There is no background queue.
 
@@ -80,7 +88,7 @@ Each agent can read and search the approved snapshot. Only workers on an approve
 
 **Follow the work above the editor.** The todo panel shows active agents, dependencies, elapsed time and costs as sessions finish. Press `Ctrl+Shift+T` to collapse it or use `/todos` for details. Your own checklist stays separate.
 
-**Did delegation cost less?** Open `/usage` → `9` for each agent’s model, calls, tokens, cache and time. Pi compares the same tokens at the agent’s and parent’s rates. It shows a premium when delegation costs more, and no dollar comparison for subscriptions. This is a rate comparison, not a second run of the task.
+**Did delegation cost less?** Open `/usage agents` for each agent’s model, calls, tokens, cache and time. Pi compares the same tokens at the agent’s and parent’s rates. It shows a premium when delegation costs more, and no dollar comparison for subscriptions. This is a rate comparison, not a second run of the task.
 
 Try a read-only investigation on Linux with `flock`. From an installed local checkout of pi-core, run:
 
@@ -90,7 +98,7 @@ cp flow/data/research.json "$FLOW_HOME/"
 pi
 ```
 
-The temporary directory keeps this example separate from your plans. By default, Pi reads plans from `~/.pi/agent/flow/`. In Pi, choose `/flow-preset current` to use your current model, or keep the default `gpt` subscription ladder. Then ask:
+The temporary directory keeps this example separate from your plans. By default, Pi reads plans from `~/.pi/agent/flow/`. In Pi, choose `/agents current` to use your current model, or keep the default `gpt` subscription ladder. Then ask:
 
 > Call `orchestrate` with `{"plan":"research"}`. What does `wt` do at the repository root? Cite both files and flag anything they don't establish.
 

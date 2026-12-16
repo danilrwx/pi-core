@@ -177,7 +177,7 @@ export default function checkpoint(pi: ExtensionAPI) {
       target: Type.Optional(Type.String({ description: "Checkpoint number (1-based) or id for action=restore" })),
     }, { additionalProperties: false }),
     async execute(_id, params, _signal, _update, context) {
-      if (!enabled) return { content: [{ type: "text" as const, text: "Checkpoints are off; run /checkpoint on." }], details: {}, isError: true };
+      if (!enabled) return { content: [{ type: "text" as const, text: "Checkpoints are off; run /checkpoints on." }], details: {}, isError: true };
       const all = loadCheckpoints(context);
       if (!all.length) return { content: [{ type: "text" as const, text: "No code checkpoints yet." }], details: { checkpoints: [] } };
       if (params.action === "list") {
@@ -199,23 +199,24 @@ export default function checkpoint(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerCommand("checkpoint", {
-    description: "Code checkpoints: /checkpoint list | restore <n|id> | on | off",
-    getArgumentCompletions: (prefix) => completeArgs(prefix, ["list", "restore", "on", "off"], {},
+  pi.registerCommand("checkpoints", {
+    description: "List, restore or configure code checkpoints",
+    getArgumentCompletions: (prefix) => completeArgs(prefix, ["status", "list", "restore", "on", "off"], {},
       { list: "show checkpoints", restore: "restore code before a checkpoint", on: "enable checkpoints", off: "disable checkpoints" }),
     handler: async (args, context) => {
       const [action = "list", value] = args.trim().split(/\s+/).filter(Boolean);
+      if (action === "status") return context.ui.notify(`Checkpoints: ${enabled ? "on" : "off"}`, "info");
       if (action === "off" || action === "on") {
         enabled = action === "on"; reset();
         context.ui.notify(`Checkpoints ${enabled ? "on" : "off"}.`, "info"); return;
       }
       const all = loadCheckpoints(context);
       if (action === "restore") {
-        if (!enabled) { context.ui.notify("Checkpoints are off; /checkpoint on first.", "warning"); return; }
+        if (!enabled) { context.ui.notify("Checkpoints are off; /checkpoints on first.", "warning"); return; }
         const target = value && /^\d+$/.test(value)
           ? all[Number(value) - 1]
           : all.find((item) => item.data.id === value);
-        if (!target) { context.ui.notify(value ? `Checkpoint ${value} not found.` : "Usage: /checkpoint restore <n|id>", "warning"); return; }
+        if (!target) { context.ui.notify(value ? `Checkpoint ${value} not found.` : "Usage: /checkpoints restore <n|id>", "warning"); return; }
         if (!context.hasUI) { context.ui.notify("Restore needs the interactive UI.", "warning"); return; }
         if (!await context.ui.confirm("Restore code checkpoint?", `${display(target, all.indexOf(target), context)}\nRestore ${target.data.files.length} file(s)?`)) return;
         const result = await restoreTo(context, target, all, (type, data) => pi.appendEntry(type, data));
@@ -228,9 +229,9 @@ export default function checkpoint(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("rewind", {
-    description: "Restore code and optionally navigate conversation to a checkpoint",
+    description: "Restore code and optionally rewind the conversation",
     handler: async (_args, context) => {
-      if (!enabled) { context.ui.notify("Checkpoints are off; /checkpoint on first.", "warning"); return; }
+      if (!enabled) { context.ui.notify("Checkpoints are off; /checkpoints on first.", "warning"); return; }
       const all = loadCheckpoints(context);
       if (!all.length) { context.ui.notify("No code checkpoints yet.", "info"); return; }
       if (!context.hasUI) { context.ui.notify("Rewind needs the interactive UI.", "warning"); return; }

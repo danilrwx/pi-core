@@ -1,9 +1,12 @@
+import { completeArgs } from '../lib/complete.ts';
 import { FLOW_PROGRESS, trackFlow } from '../lib/flow-progress.ts';
 import { randomUUID } from 'node:crypto';
 import { agentRecord, agentCalls } from '../lib/agent-usage.ts';
 import { agentSummary, agentSpending } from '../usage/agents.ts';
 import { runTeam, type Team } from './team.ts';
-import type { Catalog } from "../../flow/ladder.ts";
+import { delegation, prepareDelegation } from './delegate.ts';
+import { chooseModel, choosePreset, customPresets, type Selection } from './presets.ts';
+import { ladderFor, pickModel, type Catalog } from "../../flow/ladder.ts";
 import { efforts, type Effort } from '../../flow/types.ts';
 import { isRouteRequest } from '../../flow/routing.ts';
 import { classify } from '../lib/classifier.ts';
@@ -24,10 +27,10 @@ const PLAN = /^[A-Za-z0-9_-]{1,80}$/;
 const bundledController = fileURLToPath(new URL('../../flow/controller.ts', import.meta.url));
 type Tier = "weak" | "medium" | "strong";
 const tiers = new Set(["weak", "medium", "strong"]);
-export type Stage = { taskId?: string; team?: Team; tier?: Tier; effort?: Effort; difficulty?: number; provider?: string; provider_model?: string; subscription_model?: string; prompt: string; token: string; role: string; seconds: number };
+export type Stage = { customPreset?: string; taskId?: string; team?: Team; tier?: Tier; effort?: Effort; difficulty?: number; provider?: string; provider_model?: string; subscription_model?: string; prompt: string; token: string; role: string; seconds: number };
 type Response = { stage?: Stage; summary: Record<string, unknown> };
 
-async function controller(path: string, ctx: ExtensionContext, input: object, preset?: string, signal?: AbortSignal, catalog?: Catalog): Promise<Response> {
+async function controller(path: string, ctx: ExtensionContext, input: object, preset?: Selection, signal?: AbortSignal, catalog?: Catalog): Promise<Response> {
   signal?.throwIfAborted();
   const config = classifierConfig();
   const feature = featureConfig('orchestrator', config);
@@ -37,7 +40,8 @@ async function controller(path: string, ctx: ExtensionContext, input: object, pr
     const child = fork(path, [], {
       cwd: ctx.cwd, signal, silent: true, execArgv: [],
       env: { ...process.env, FLOW_HOME: process.env.FLOW_HOME ?? join(getAgentDir(), 'flow'),
-        FLOW_PRESET: preset ?? process.env.FLOW_PRESET ?? 'gpt', FLOW_CATALOG: JSON.stringify(catalog),
+        FLOW_PRESET: preset?.name ?? process.env.FLOW_PRESET ?? 'gpt', FLOW_CATALOG: JSON.stringify(catalog),
+        FLOW_CUSTOM_PRESETS: JSON.stringify(customPresets(preset)),
         FLOW_CLASSIFIER: JSON.stringify(limits) },
     });
     const chunks: Buffer[] = [];
@@ -98,22 +102,36 @@ export function stageEffort(model: NonNullable<ExtensionContext['model']>, stage
   return levels[Math.round(stage.difficulty / 3 * (levels.length - 1))] ?? 'off';
 }
 
-export async function runStage(ctx: ExtensionContext, stage: Stage, parent?: AbortSignal, customTools: ToolDefinition[] = [],
-  accounting?: {plan:string; record:ExtensionAPI['appendUsage']}) {
+export async function runStage(ctx: ExtensionContext, stage: Omit<Stage, 'token'>, parent?: AbortSignal, customTools: ToolDefinition[] = [],
+  accounting?: {plan:string; record:ExtensionAPI['appendUsage']; model?:(id:string, model:string)=>void}, selection?: Selection) {
   parent?.throwIfAborted();
   const { cwd, model: current, modelRegistry } = ctx;
   if (!current) throw new Error("No current model");
-  if (stage.provider && current.provider !== stage.provider) throw new Error("Preset provider changed");
   const tier = stage.tier;
   const subscription = stage.subscription_model !== undefined;
-  if (subscription && (!["openai", "openai-codex"].includes(current.provider) || !modelRegistry.isUsingOAuth(current))) {
-    throw new Error("Select a ChatGPT subscription in Pi");
-  }
-  const id = stage.subscription_model ?? (tier && (process.env[`FLOW_PI_${tier.toUpperCase()}`] ??
+  let provider = current.provider;
+  let id = stage.subscription_model ?? (tier && (process.env[`FLOW_PI_${tier.toUpperCase()}`] ??
     (current.provider === stage.provider ? stage.provider_model : undefined)));
-  const chosen = id ? modelRegistry.find(current.provider, id) : undefined;
-  if (subscription && (!chosen || chosen.api !== (current.provider === "openai" ? "openai-responses" : "openai-codex-responses"))) throw new Error("Missing subscription model");
+  if (stage.customPreset !== undefined) {
+    // A saved run or provider catalog cannot authorize a new destination.
+    const custom = customPresets(selection);
+    if (!Object.hasOwn(custom, stage.customPreset)) throw new Error('Custom preset no longer available');
+    const ladder = ladderFor({model_preset:stage.customPreset}, undefined, undefined, custom);
+    const step = pickModel(ladder, stage.difficulty!);
+    if (!step.provider || step.provider !== stage.provider || step.id !== (stage.subscription_model ?? stage.provider_model) ||
+        (subscription && stage.provider_model !== undefined) ||
+        subscription !== (step.billing === 'subscription')) throw new Error('Custom preset changed; start a new plan');
+    provider = step.provider;
+    id = step.id;
+  } else if (stage.provider && current.provider !== stage.provider) throw new Error('Preset provider changed');
+  const chosen = id ? modelRegistry.find(provider, id) : undefined;
+  if (stage.customPreset && (!chosen || chosen.provider !== provider || chosen.id !== id)) throw new Error('Missing preset model: '+provider+'/'+id);
+  if (subscription && (!['openai','openai-codex'].includes(provider) || !chosen ||
+      chosen.api !== (provider === 'openai' ? 'openai-responses' : 'openai-codex-responses') || !modelRegistry.isUsingOAuth(chosen))) {
+    throw new Error('Select a ChatGPT subscription in Pi');
+  }
   const model = chosen ?? current;
+  accounting?.model?.(stage.taskId ?? "@stage", model.provider+"/"+model.id);
   const before = ctx.getContextUsage?.()?.tokens;
   const start = performance.now();
   const timeout = AbortSignal.timeout(Math.ceil(stage.seconds * 1000));
@@ -152,14 +170,17 @@ export async function runStage(ctx: ExtensionContext, stage: Stage, parent?: Abo
     if (extensionsResult.extensions.length || active.length !== tools.length || active.some(name => !tools.includes(name))) throw new Error("Stage not isolated");
     let turns = 0;
     if (tools.length) session.subscribe(event => {
-      if (event.type === 'turn_start' && ++turns > 6) abort();
+      // Keep the last tool results in context and reserve a tool-free final answer.
+      if (event.type === 'turn_end' && turns === 6) session.setActiveToolsByName([]);
+      if (event.type === 'turn_start' && ++turns > 7) abort();
     });
     signal.addEventListener("abort", abort, { once: true });
     await session.prompt(stage.prompt);
     signal.throwIfAborted();
     const last = session.messages.at(-1);
-    if (turns > 6 || last?.role !== "assistant" || last.stopReason === "error" || last.stopReason === "aborted") {
-      throw new Error("Stage failed");
+    if (turns > 7) throw new Error("Agent turn limit reached");
+    if (last?.role !== "assistant" || last.stopReason === "error" || last.stopReason === "aborted") {
+      throw new Error(last?.role === "assistant" && last.stopReason === "error" ? "Model request failed" : "Stage failed");
     }
     failed = false;
     const { tokens, cost } = session.getSessionStats();
@@ -174,10 +195,10 @@ export async function runStage(ctx: ExtensionContext, stage: Stage, parent?: Abo
     signal.removeEventListener("abort", abort);
     try {
       if (accounting) {
-        const meta = {id:randomUUID(), plan:accounting.plan, role:stage.taskId ? stage.taskId+':'+stage.role : stage.role,
-          seconds:(performance.now()-start)/1000, failed, subscription:subscription || modelRegistry.isUsingOAuth(current)};
+        const meta = {id:randomUUID(), plan:accounting.plan, role:stage.taskId && !stage.taskId.startsWith('@') ? stage.taskId+':'+stage.role : stage.role,
+          seconds:(performance.now()-start)/1000, failed, subscription:subscription || modelRegistry.isUsingOAuth(model)};
         for (const msg of session.messages) {
-          if (msg.role === 'assistant' && msg.usage) accounting.record(agentRecord(meta, model, current, msg.usage));
+          if (msg.role === 'assistant' && msg.usage) accounting.record(agentRecord(meta, model, current, msg.usage, modelRegistry.isUsingOAuth(current)));
         }
       }
     } catch { /* Accounting must never cause a paid stage to be repeated. */ }
@@ -188,22 +209,114 @@ export async function runStage(ctx: ExtensionContext, stage: Stage, parent?: Abo
 export default function orchestrator(pi: ExtensionAPI) {
   const path = process.env.MANAGED_FLOW ?? bundledController;
   if (!path || !isAbsolute(path) || basename(path) !== "controller.ts" || !statSync(path, { throwIfNoEntry: false })?.isFile()) return;
-  const presets = new Map<string, string>();
+  const presets = new Map<string, Selection>();
+  const selected = (ctx: ExtensionContext) => presets.get(ctx.sessionManager.getSessionId());
+  const limits = new Map<string, number>();
+  const concurrency = (ctx: ExtensionContext) => limits.get(ctx.sessionManager.getSessionId()) ?? 3;
   function discover(ctx: ExtensionContext) {
     const provider = ctx.model?.provider;
     const query: { provider?: string; catalog?: Catalog } = { provider };
     pi.events?.emit("flow:presets", query);
     if (provider && query.catalog?.provider === provider) return query.catalog;
   }
-  pi.registerCommand("flow-preset", {
-    description: "Choose a model preset for new managed plans",
+  function monitor(ctx: ExtensionContext, plan: string) {
+    const records: Parameters<ExtensionAPI['appendUsage']>[0][] = [];
+    const tracker = trackFlow(ctx.sessionManager.getSessionId(), plan, data => pi.events?.emit(FLOW_PROGRESS, data));
+    const calls = () => agentCalls(records.map(record => ({...record,type:'usage'})));
+    const accounting = {plan, model:tracker.model, record(entry:Parameters<ExtensionAPI['appendUsage']>[0]) {
+      records.push(entry);
+      pi.appendUsage?.(entry);
+      tracker.spending(agentSpending(calls()));
+    }};
+    function notify() {
+      if (records.length && ctx.hasUI) {
+        const rows = calls();
+        if (rows.length) ctx.ui.notify(plan+' · '+agentSummary(rows)+' · /usage agents', 'info');
+      }
+    }
+    return {tracker, accounting, notify};
+  }
+  pi.registerCommand('agents', {
+    description: 'Configure subagents and model presets',
+    getArgumentCompletions(prefix) {
+      let names: string[] = [];
+      try { names = Object.keys(customPresets()); } catch { /* Report invalid settings on invocation. */ }
+      return completeArgs(prefix, ['status','usage','settings','model','new','edit','delete','gpt','current',...names]);
+    },
     async handler(args, ctx) {
-      const choices = [...new Set(["gpt", ...Object.keys(discover(ctx)?.ladders ?? {}), "current"])];
-      const name = args.trim() || await ctx.ui.select("Orchestrator preset", choices);
-      if (!name) return;
-      if (!choices.includes(name)) return ctx.ui.notify("Unknown preset", "error");
-      presets.set(ctx.sessionManager.getSessionId(), name);
-      ctx.ui.notify(`New plans: ${name}. Explicit plan settings take priority.`, "info");
+      try {
+        const choices = [...new Set(['gpt', ...Object.keys(discover(ctx)?.ladders ?? {}), 'current'])];
+        const session = ctx.sessionManager.getSessionId();
+        const selection = presets.get(session);
+        const active = selection?.model ?? selection?.name ?? process.env.FLOW_PRESET ?? 'gpt';
+        const parent = ctx.model ? ctx.model.provider+'/'+ctx.model.id : 'none';
+        const status = 'Preset: '+active+' · Parent: '+parent+' · Concurrency: '+concurrency(ctx);
+        let action = args.trim();
+        if (!action) {
+          if (!ctx.hasUI) return ctx.ui.notify(status, 'info');
+          const menu = new Map([['Choose model','model'],['Presets',''],['Create preset','new'],['Edit preset','edit'],['Delete preset','delete'],['Agent usage','usage'],['Settings','settings']]);
+          const selected = await ctx.ui.select('Agents · '+status, [...menu.keys()]);
+          if (!selected || !menu.has(selected)) return;
+          action = menu.get(selected)!;
+        }
+        if (action === 'status') return ctx.ui.notify(status, 'info');
+        if (action === 'usage') {
+          const {showAgents} = await import('../usage/index.ts');
+          return await showAgents(pi,ctx);
+        }
+        if (action === 'settings') {
+          const value = await ctx.ui.select('Concurrent agents per team · current: '+concurrency(ctx), ['1','2','3']);
+          if (!value || !['1','2','3'].includes(value)) return;
+          limits.set(session, Number(value));
+          return ctx.ui.notify('Concurrent agents per team: '+value+' (this session)', 'info');
+        }
+        if (/^model(?:\s|$)/.test(action)) {
+          const choice = await chooseModel(ctx, action.slice(5).trim());
+          if (!choice) return;
+          presets.set(session, choice);
+          return ctx.ui.notify('Delegation and new plans: '+choice.model+' (this session). Explicit plan settings take priority.', 'info');
+        }
+        const name = await choosePreset(ctx, action, choices, active);
+        if (!name) return;
+        presets.set(session, {name});
+        ctx.ui.notify('Delegation and new plans: '+name+'. Explicit plan settings take priority.', 'info');
+      } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : 'Preset selection failed', 'error'); }
+    },
+  });
+  pi.registerTool({
+    name: 'delegate', label: 'Delegate', executionMode: 'sequential',
+    description: 'Run independent read-only analyses in isolated agents without a saved plan. Pass short task IDs, roles, goals and shared evidence. Up to three run concurrently. Tester reviews tests statically.',
+    promptSnippet: 'Delegate independent review or research tasks from chat; no plan file required',
+    promptGuidelines: [
+      'Write short task goals in the user’s language. For nontrivial MR/PR reviews, first fetch the diff yourself, then use delegate once for independent checks (e.g. correctness and test coverage). Attach the exact completed bash diff command via commands. Never attach credentials, unrelated output or chat history.',
+      'For broad research with independent questions, batch them in delegate. Use dependsOn only for real dependencies. Keep simple or sequential work local. Respect requests not to delegate. Do not replace explicit task calls.',
+      'Agents see only supplied context and selected outputs. They cannot run commands, edit, approve, or verify execution. Check their untrusted findings against the sources before reporting. Do not retry failed delegations automatically.',
+    ],
+    parameters: delegation,
+    async execute(_id, args, signal, update, ctx) {
+      const deadline = AbortSignal.any([AbortSignal.timeout(120000), ...[signal, ctx.signal].filter((s): s is AbortSignal => !!s)]);
+      deadline.throwIfAborted();
+      const {tasks, files, brief} = prepareDelegation(ctx, args);
+      const selection = selected(ctx);
+      const preset = selection?.model ?? selection?.name ?? process.env.FLOW_PRESET ?? 'gpt';
+      if (preset === 'gpt' && (!ctx.model || !['openai','openai-codex'].includes(ctx.model.provider) || !ctx.modelRegistry.isUsingOAuth(ctx.model))) {
+        throw new Error('GPT delegation requires a ChatGPT subscription. Select /agents current or a provider preset.');
+      }
+      const ladder = ladderFor({model_preset:selection?.name ?? preset}, discover(ctx), undefined, customPresets(selection));
+      const {tracker, accounting, notify} = monitor(ctx, 'delegate');
+      tracker.stage('analysis');
+      const result = await runTeam({tasks, seconds:120}, {files, brief, ladder, write:[]}, deadline,
+        (spec, childSignal, tools) => runStage(ctx, spec, childSignal, tools, accounting, selected(ctx)),
+        (id, role, status, tier, info) => {
+          tracker.task(id, role, status, info);
+          update?.({content:[{type:'text', text:[id,role,status,tier].filter(Boolean).join(' · ')}], details:{id,role,status,tier}});
+        }, concurrency(ctx));
+      const state = deadline.aborted ? 'cancelled' : result.teamStop?.state ?? 'completed';
+      tracker.finish(state, deadline.aborted ? (deadline.reason?.name === 'TimeoutError' ? 'Time limit reached' : 'Cancelled') : result.teamStop?.reason);
+      deadline.throwIfAborted();
+      notify();
+      const details = {state, preset, findings:result.findings, reason:result.teamStop?.reason};
+      return {content:[{type:'text', text:JSON.stringify(details)}], details};
     },
   });
   pi.registerTool({
@@ -219,15 +332,8 @@ export default function orchestrator(pi: ExtensionAPI) {
     async execute(_id, { plan }, signal, update, ctx) {
       if (typeof plan !== "string" || !PLAN.test(plan)) throw new Error("Invalid orchestrator plan");
       const catalog = discover(ctx);
-      const preset = presets.get(ctx.sessionManager.getSessionId());
-      const records: Parameters<ExtensionAPI['appendUsage']>[0][] = [];
-      const tracker = trackFlow(ctx.sessionManager.getSessionId(), plan, data => pi.events?.emit(FLOW_PROGRESS, data));
-      const calls = () => agentCalls(records.map(record => ({...record,type:'usage'})));
-      const accounting = {plan, record(entry:Parameters<ExtensionAPI['appendUsage']>[0]) {
-        records.push(entry);
-        pi.appendUsage?.(entry);
-        tracker.spending(agentSpending(calls()));
-      }};
+      const preset = selected(ctx);
+      const {tracker, accounting, notify} = monitor(ctx, plan);
       let state: Response;
       try {
         state = await controller(path, ctx, { plan }, preset, signal, catalog);
@@ -240,14 +346,14 @@ export default function orchestrator(pi: ExtensionAPI) {
           const deadline = AbortSignal.any([AbortSignal.timeout(Math.ceil(stage.seconds * 1000)),
             ...[signal, ctx.signal].filter((s): s is AbortSignal => !!s)]);
           const result = stage.team ? await runTeam(stage, stage.team, deadline,
-            (spec, childSignal, tools) => runStage(ctx, spec, childSignal, tools, accounting),
+            (spec, childSignal, tools) => runStage(ctx, spec, childSignal, tools, accounting, selected(ctx)),
             (id, role, status, tier, info) => {
               tracker.task(id, role, status, info);
               update?.({
                 content:[{type:'text', text:[plan,id,role,status,tier].filter(Boolean).join(' · ')}],
                 details:{plan,id,role,status,tier},
               });
-            }) : await runStage(ctx, stage, signal, [], accounting).catch(() => ({ reply: "" }));
+            }, concurrency(ctx)) : await runStage(ctx, stage, signal, [], accounting, selected(ctx)).catch(() => ({ reply: "" }));
           if (!stage.team && !signal?.aborted && !ctx.signal?.aborted) tracker.task('@stage',stage.role,result.reply ? 'completed' : 'failed');
           ctx.signal?.throwIfAborted();
           state = await controller(path, ctx, { plan, token: stage.token, ...result }, preset, signal, catalog);
@@ -257,10 +363,7 @@ export default function orchestrator(pi: ExtensionAPI) {
         throw error;
       }
       tracker.finish(String(state.summary.state ?? 'finished'));
-      if (records.length && ctx.hasUI) {
-        const rows = calls();
-        if (rows.length) ctx.ui.notify(plan+' · '+agentSummary(rows)+' · /usage → 9', 'info');
-      }
+      notify();
       return { content: [{ type: "text", text: JSON.stringify(state.summary) }], details: state.summary };
     },
   });

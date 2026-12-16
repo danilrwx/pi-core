@@ -364,7 +364,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerCommand("lsp", {
-    description: "LSP settings (auto diagnostics hook)",
+    description: "Configure automatic LSP diagnostics",
     handler: async (_args, ctx) => {
       if (!ctx.hasUI) {
         ctx.ui.notify("LSP settings require UI", "warning");

@@ -23,3 +23,27 @@ test("cache warming env overrides reject invalid numbers", async () => {
   assert.equal(envNumber("X", 30, { X: "-4" }), 0);
   assert.equal(Number.isFinite(envNumber("X", 30, { X: "NaN" })), true);
 });
+
+
+test("cache warming commands share the running policy and reject extra arguments", async () => {
+  const { default: usage } = await jiti.import("../extensions/usage/index.ts");
+  const commands = {}, hooks = {};
+  usage({ registerCommand(name, spec) { commands[name] = spec; }, on(name, fn) { hooks[name] = fn; } });
+  const { handler, getArgumentCompletions } = commands.cache;
+  assert.deepEqual(getArgumentCompletions("").map(c => c.value), ["clear", "warming"]);
+  assert.deepEqual(getArgumentCompletions("warming ").map(c => c.value), ["warming status", "warming on", "warming off"]);
+  let text;
+  const ctx = { ui: { notify(message) { text = message; } } };
+  hooks.agent_start();
+  await handler("warming off", ctx);
+  assert.deepEqual(hooks.cache_warming_decision({}), { action: "stop" });
+  await handler("warming", ctx);
+  assert.match(text, /policy: off/);
+  await handler("warming on now", ctx);
+  assert.match(text, /^Usage:/);
+  assert.deepEqual(hooks.cache_warming_decision({}), { action: "stop" });
+  await handler("warming on", ctx);
+  await handler("warming status", ctx);
+  assert.match(text, /policy: on/);
+  assert.equal(hooks.cache_warming_decision({}), undefined);
+});

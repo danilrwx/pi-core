@@ -4,7 +4,8 @@ import { Type } from "typebox";
 import { completeArgs } from "../lib/complete.js";
 import { FLOW_PROGRESS, type FlowProgress } from "../lib/flow-progress.ts";
 import { counts, readProgress, normalizeTodos, sameTodos, summary, type Todo } from "./state.js";
-import { flowLines, TodoPanel } from "./view.js";
+import { showTasks, taskDetails } from "./details.ts";
+import { TodoPanel } from "./view.js";
 
 const ENTRY = "pi-core:todo";
 
@@ -124,7 +125,7 @@ export default function todo(pi: ExtensionAPI) {
     description: "Create or update the visible task list. Send the complete list every call (replace-all); an empty list clears it. Use for work with three or more steps, and update it after each step so the user can see progress.",
     promptSnippet: "Track multi-step work in the visible todo list",
     promptGuidelines: [
-      "Use todo_write for multi-step work (3+ steps), not for trivial tasks. Do not copy orchestrate subtasks: the panel tracks them automatically.",
+      "Use todo_write for multi-step work (3+ steps), not for trivial tasks. Do not copy delegate or orchestrate subtasks: the panel tracks them automatically.",
       "Send the full list each time; keep exactly one item in_progress while you work, and mark it completed as soon as it is done.",
       "Keep items short and imperative, and use activeForm for the present-continuous label shown while an item is in progress.",
     ],
@@ -151,9 +152,17 @@ export default function todo(pi: ExtensionAPI) {
     },
   });
 
+  function details(context: ExtensionContext) {
+    ctx = context;
+    if (!current().length && !flow) return context.ui.notify('No tasks yet.', 'info');
+    const read = () => taskDetails(current(), flow);
+    if (context.mode === 'tui' && typeof context.ui.custom === 'function') return showTasks(context, read);
+    context.ui.notify(read().map(section => section.join('\n')).join('\n\n'), 'info');
+  }
+  pi.registerShortcut('ctrl+shift+y', {description:'View task details', handler:details});
   pi.registerShortcut("ctrl+shift+t", { description: "Collapse or expand the todo panel", handler: () => { collapsed = !collapsed; render(); } });
   pi.registerCommand("todos", {
-    description: "Show the task list; /todos clear | collapse | expand",
+    description: "View tasks and agent progress",
     getArgumentCompletions: (prefix) => completeArgs(prefix, ["clear", "collapse", "expand"], {},
       { clear: "remove every task", collapse: "hide task rows", expand: "show task rows" }),
     handler: async (args, context) => {
@@ -161,15 +170,7 @@ export default function todo(pi: ExtensionAPI) {
       const arg = args.trim();
       if (arg === "clear") { clearFlow(); store([]); context.ui.notify("Todos cleared", "info"); return; }
       if (arg === "collapse" || arg === "expand") { collapsed = arg === "collapse"; render(); return; }
-      const todos = current();
-      if (!todos.length && !flow) { context.ui.notify("No todos yet. Ask the agent to add some.", "info"); return; }
-      const totals = counts(todos);
-      const lines = [
-        ...(flow ? flowLines(flow) : []),
-        ...(todos.length ? [`Todos (${totals.completed}/${totals.total})`] : []),
-        ...todos.map((todo) => `[${todo.status}] ${todo.content}${todo.activeForm ? ` (${todo.activeForm})` : ""}`),
-      ];
-      context.ui.notify(lines.join("\n"), "info");
+      return details(context);
     },
   });
 }

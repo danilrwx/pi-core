@@ -4,12 +4,26 @@ import { classifierError, classifiers } from '../lib/classifier.ts';
 import { classifierConfig, configPath, defaultOrder, featureConfig, features, pinnedModel, policyKey, preview,
   saveClassifier, setFeatureMode, validTarget, type Feature, type Mode } from '../lib/classifier-config.ts';
 import { hasSample, resetSample } from '../lib/classifier-stats.ts';
+import { completeArgs } from '../lib/complete.ts';
 import { recommendSkills } from './skills.ts';
 
 export default function classifier(pi: ExtensionAPI) {
   recommendSkills(pi);
-  pi.registerCommand('classifier', {
-    description: 'Jev: /classifier [status|jev|auto|provider/model,...|feature NAME MODE [ORDER]|compare ORDER|validate ORDER|benchmark [tasks|prompts|battery|quantiles|PROVIDER]]',
+  pi.registerCommand('jev', {
+    description: 'Configure and benchmark Jev',
+    getArgumentCompletions(prefix) {
+      const modes = ['auto', 'off', 'shadow', 'on'];
+      if (prefix.startsWith('feature ')) {
+        return completeArgs(prefix.slice(8), [...features], Object.fromEntries(features.map(f => [f, modes])))
+          ?.map(item => ({ ...item, value: 'feature ' + item.value })) ?? null;
+      }
+      return completeArgs(prefix, ['status', 'pin', 'auto', 'feature', 'compare', 'validate', 'benchmark', ...defaultOrder], {
+        benchmark: ['tasks', 'prompts', 'battery', 'quantiles', ...defaultOrder],
+        compare: defaultOrder, validate: defaultOrder,
+      }, { pin: 'Pin the first available Jev model', auto: 'Restore default provider order',
+        feature: 'Set a feature mode', compare: 'Compare providers', validate: 'Check held-out cases',
+        benchmark: 'Run a synthetic benchmark' });
+    },
     async handler(args, ctx) {
       const config = classifierConfig();
       if (!config) return classifierError(ctx, 'Invalid classifier.json');
@@ -36,15 +50,15 @@ export default function classifier(pi: ExtensionAPI) {
         const [name,mode,providers,extra] = rest;
         const feature = name as Feature;
         if (!features.includes(feature) || extra || !['auto','off','shadow','on'].includes(mode))
-          return ctx.ui.notify('Use /classifier feature ' + features.join('|') + ' auto|off|shadow|on [provider/model,...]', 'error');
+          return ctx.ui.notify('Use /jev feature ' + features.join('|') + ' auto|off|shadow|on [provider/model,...]', 'error');
         const current = featureConfig(feature, config);
         const pinned = pinnedModel(config);
         if (providers && pinned && providers !== pinned)
-          return ctx.ui.notify('One Jev model is pinned. Use its exact ID for this feature or /classifier auto to unpin.', 'warning');
+          return ctx.ui.notify('One Jev model is pinned. Use its exact ID for this feature or /jev auto to unpin.', 'warning');
         const order = providers?.split(',');
         if (order && !order.every(validTarget)) return ctx.ui.notify('Expected a Jev provider or model.', 'error');
         if (mode === 'on' && (providers || (current.mode !== 'on' && (current.mode !== 'shadow' || !hasSample(feature, policyKey(feature))))))
-          return ctx.ui.notify('Run /classifier feature ' + name + ' shadow [order] and review a decision first. Enable without changing the order.', 'warning');
+          return ctx.ui.notify('Run /jev feature ' + name + ' shadow [order] and review a decision first. Enable without changing the order.', 'warning');
         try { await setFeatureMode(feature, mode as Mode, order); resetSample(feature); }
         catch { return ctx.ui.notify('Invalid feature settings or cannot write classifier.json', 'error'); }
         return ctx.ui.notify(name + ': ' + mode + ' · ' + featureConfig(feature).order.join(' → '), 'info');
@@ -54,7 +68,7 @@ export default function classifier(pi: ExtensionAPI) {
         .map(m => `${m.provider}/${m.id}`);
       if (!choice) choice = await ctx.ui.select(`Jev: ${config.order.join(' → ')}`, ['status', 'auto', ...available()]);
       if (!choice) return;
-      if (choice === 'jev') {
+      if (choice === 'pin') {
         choice = classifiers(ctx)[0]?.key ?? available()[0];
         if (!choice) return classifierError(ctx, 'No configured Jev model is available');
       }

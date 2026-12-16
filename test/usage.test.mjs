@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import { jiti } from "./host.mjs";
 
 const data = await jiti.import("../extensions/usage/data.ts");
-const { default: usageExtension, renderUsage, renderTabs, renderModelTable, summaryFor, renderClassifiers } = await jiti.import("../extensions/usage/index.ts");
+const { default: usageExtension, showAgents, renderUsage, renderTabs, renderModelTable, summaryFor, renderClassifiers } = await jiti.import("../extensions/usage/index.ts");
 const theme = { fg: (_token, text) => text, bold: (text) => text };
 
-test("usage registers all four commands and no model-price status", () => {
+test("usage registers three commands and no model-price status", () => {
   const commands = [], hooks = [];
   usageExtension({ registerCommand: name => commands.push(name), on: name => hooks.push(name) });
-  assert.deepEqual(commands.sort(), ["cache", "context", "usage", "warming"]);
+  assert.deepEqual(commands.sort(), ["cache", "context", "usage"]);
   assert.ok(hooks.includes("cache_warming_decision"));
   assert.ok(!hooks.includes("model_select"));
 });
@@ -33,7 +37,7 @@ test("rates come from the selected model and local registry; unpriced usage is n
 });
 
 test("classifier panel is process-scoped and distinguishes missing costs", () => {
-  assert.match(renderUsage({}, 100, theme, "classifiers").join("\n"), /this process only/);
+  assert.match(renderUsage({}, 100, theme, "jev").join("\n"), /this process only/);
   const row = { feature: "wake", model: "multiple", calls: 5, errors: 1, applied: 3, avgMs: 42, savedChars: 20, avoidedWakeups: 2 };
   const text = renderClassifiers([row, { ...row, model: "small", cost: 0.003 }], 100).join("\n");
   assert.match(text, /wake · multiple/);
@@ -148,7 +152,9 @@ test("the month period starts on the 1st and is its own summary", () => {
 test("cache and context shortcuts share lazy usage tabs and session-scoped clear", async () => {
   const commands = {}, hooks = {}, notices = [];
   let reads = 0, panel, session = "a", redraw;
+  const events = new EventEmitter();
   usageExtension({
+    events,
     registerCommand(name, spec) { commands[name] = spec.handler; },
     on(name, fn) { hooks[name] = fn; },
     getCommands() { reads++; return [{ source: "skill", name: "skill:example" }]; },
@@ -191,6 +197,15 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
   assert.equal(reads, 1);
   await commands.context("", ctx);
   assert.match(text(), /usage · context/);
+  for (const [view, expected] of [["context", /80\.0% used/], ["cache", /90% cached/], ["agents", /No orchestrator calls/], ["jev", /this process only/]]) {
+    await commands.usage(view, ctx);
+    assert.ok(text().includes("usage · " + view));
+    assert.match(text(), expected);
+  }
+  await showAgents({ events: { emit: events.emit.bind(events) } }, ctx);
+  assert.match(text(), /usage · agents/);
+  await jump("7");
+  assert.match(text(), /90% cached/);
   await commands.cache("clear", ctx);
   assert.match(notices.at(-1), /cleared/);
   ctx.hasUI = false;
@@ -204,9 +219,9 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
 const { agentRecord, agentCalls, agentTotals } = await jiti.import('../extensions/lib/agent-usage.ts');
 const { renderAgents, agentSummary } = await jiti.import('../extensions/usage/agents.ts');
 const priced = (id,rate) => ({provider:'test',id,cost:{input:rate,output:rate*2,cacheRead:rate/2,cacheWrite:rate}});
-function agentEntry(child,parent,subscription=false) {
+function agentEntry(child,parent,subscription=false,parentSubscription=subscription) {
   const usage={input:100000,output:20000,cacheRead:100000,cacheWrite:10000,totalTokens:230000,cost:{totalFromProvider:true,total:0.17}};
-  const record=agentRecord({id:'run',plan:'demo',role:'A:worker',seconds:1.55,failed:false,subscription},child,parent,usage);
+  const record=agentRecord({id:'run',plan:'demo',role:'A:worker',seconds:1.55,failed:false,subscription},child,parent,usage,parentSubscription);
   assert.deepEqual(usage.cost,{totalFromProvider:true,total:0.17});
   return {type:'usage',...record};
 }
@@ -241,4 +256,55 @@ test('unknown rates and subscriptions suppress savings, not token counts',()=>{
     assert.doesNotMatch(agentSummary(calls),/cheaper/);
   }
   assert.equal(data.parseBranch([subscription],'s')[0].cost,undefined);
+});
+
+
+test('mixed presets retain API costs without billing subscription tokens or claiming savings',()=>{
+  const child=priced('small',1),parent=priced('large',4);
+  const calls=agentCalls([agentEntry(child,parent,false,true),agentEntry(parent,parent,true,true)]);
+  assert.equal(calls[0].baseline,null);
+  assert.ok(Math.abs(calls[0].price-0.2)<1e-8);
+  assert.equal(calls[1].price,null);
+  assert.ok(agentSummary(calls).includes('billed $0.170 + subscription'));
+  assert.doesNotMatch(agentSummary(calls),/cheaper/);
+});
+
+
+test("usage completes public views and opens the requested period", async t => {
+  const old = process.env.PI_CODING_AGENT_DIR;
+  const dir = mkdtempSync(join(tmpdir(), "pi-usage-"));
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const commands = {};
+  usageExtension({ on() {}, registerCommand(name, spec) { commands[name] = spec; } });
+  const { handler, getArgumentCompletions } = commands.usage;
+  assert.deepEqual(getArgumentCompletions("").map(c => c.value), ["agents", "cache", "context", "jev", "session", "today", "week", "month", "all"]);
+  let text;
+  const ctx = {
+    hasUI: true, getContextUsage: () => undefined,
+    sessionManager: { getSessionId: () => "test", getSessionFile: () => undefined, getBranch: () => [] },
+    ui: { custom(factory) { text = factory({}, theme, {}, () => {}).render(100).join("\n"); },
+      notify(message) { text = message; } },
+  };
+  for (const [view, expected] of [["session", /no recorded model usage/], ["today", /since midnight/],
+    ["week", /since Monday/], ["month", /since the 1st/], ["all", /everything on this machine/]]) {
+    await handler(view, ctx);
+    assert.ok(text.includes("usage · " + view));
+    assert.match(text, expected);
+  }
+  for (const invalid of ["day", "classifiers", "cache clear", "warming"]) {
+    await handler(invalid, ctx);
+    assert.match(text, /^Usage:/);
+  }
+});
+
+test("headless Agents shortcut reads the branch only", async () => {
+  let message;
+  await showAgents({ sendMessage(m) { message = m; } }, { hasUI: false, sessionManager: { getBranch: () => [] } });
+  assert.match(message.content, /Agents · current branch/);
+  assert.doesNotMatch(message.content, /since midnight|this process only/);
 });

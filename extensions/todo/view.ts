@@ -49,30 +49,36 @@ export function todoLines(todos: Todo[], options: { collapsed?: boolean; maxRows
 const symbols: Record<Status,string> = {pending:'[ ]',ready:'[ ]',running:'[•]',completed:'[✓]',blocked:'[!]',failed:'[!]',cancelled:'[x]'};
 const plain = {fg: (_:string,text:string) => text};
 
-export function flowLines(flow:FlowProgress, width=Infinity, collapsed=false, theme:ThemeLike=plain, now=Date.now()) {
+export function flowLines(flow:FlowProgress, width=Infinity, collapsed=false, theme:ThemeLike=plain, now=Date.now(), todos:Todo[]=[]) {
   const elapsed = (start:number, end=now) => Math.max(0, Math.floor((end-start)/1000))+'s';
   const done = flow.rows.filter(r=>r.status==='completed').length;
   const running = flow.rows.filter(r=>r.status==='running').length;
   const status = flow.ended === undefined ? running+' active' : flow.phase;
-  const filled = Math.round(done/flow.rows.length*8);
-  const bar = collapsed && width >= 58 ? ' '+'█'.repeat(filled)+'░'.repeat(8-filled) : '';
-  const title = 'Tasks '+done+'/'+flow.rows.length+bar+' · '+status+' · '+elapsed(flow.started,flow.ended);
-  const suffix = collapsed && flow.spending ? flow.spending.split(' · ')[0] : flow.plan;
-  const lines = [truncateToWidth(theme.fg('accent',title)+' · '+suffix,width,'…')];
+  const active = todos.find(t=>t.status==='in_progress');
+  const totals = counts(todos);
+  const title = todos.length ? 'Todos '+totals.completed+'/'+totals.total : 'Agents '+done+'/'+flow.rows.length;
+  const subject = active?.activeForm ?? active?.content ?? (flow.plan==='delegate' ? '' : flow.plan);
+  const budget = collapsed && flow.spending ? ' · '+flow.spending.split(' · ')[0] : '';
+  const suffix = ' · '+(todos.length ? 'Agents: ' : '')+status+' · '+elapsed(flow.started,flow.ended)+budget;
+  const hint = width >= visibleWidth(title+suffix)+22 ? ' · /todos' : '';
+  const room = width-visibleWidth(title+suffix+hint)-3;
+  const label = subject && room>5 ? ' · '+truncateToWidth(subject,room,'…') : '';
+  const lines = [truncateToWidth(theme.fg('accent',title)+label+theme.fg('muted',suffix)+theme.fg('dim',hint),width,'…')];
   if (collapsed) return lines;
-  const columns = Math.min(80,width);
+  const columns = Math.min(120,width);
   for (const row of flow.rows) {
     const waiting = row.dependsOn?.filter(id=>!flow.rows.some(r=>r.id===id && r.status==='completed'));
     const detail = row.status==='pending' ? (waiting?.length ? 'waiting '+waiting.join(',') : 'ready') :
       row.status==='running' || row.status==='completed' ? elapsed(row.started ?? flow.started,row.ended ?? flow.ended) : row.status;
     const color = row.status==='completed' ? 'success' : row.status==='running' ? 'accent' :
       row.status==='failed' || row.status==='blocked' ? 'error' : 'muted';
-    const text = symbols[row.status]+' '+(row.goal ? row.id+' '+row.goal : row.role);
-    const right = (row.goal ? row.role+' · ' : '')+detail;
+    const text = '  '+symbols[row.status]+' '+row.role+(row.goal ? ' · '+row.goal : '');
+    const right = (row.model && visibleWidth(row.model)+visibleWidth(detail)+visibleWidth(row.role)+28<=columns ? row.model+' · ' : '')+detail;
     const left = Number.isFinite(width) ? truncateToWidth(text,Math.max(4,columns-visibleWidth(right)-2),'…') : text;
     const gap = Number.isFinite(width) ? ' '.repeat(Math.max(1,columns-visibleWidth(left)-visibleWidth(right))) : ' ';
     lines.push(truncateToWidth(theme.fg(color,left)+gap+theme.fg('muted',right),width,'…'));
   }
+  if (flow.reason) lines.push(truncateToWidth(theme.fg('error','  '+flow.reason),width,'…'));
   if (flow.spending) lines.push(truncateToWidth(theme.fg('dim',flow.spending),width,'…'));
   return lines;
 }
@@ -87,8 +93,13 @@ export class TodoPanel {
   render(width: number): string[] {
     if (!this.cached || this.cached.width !== width) {
       const {todos,collapsed,flow} = this.state;
-      const lines = flow ? flowLines(flow,width,collapsed,this.theme) : [];
-      if (!flow || !collapsed) lines.push(...todoLines(todos, {collapsed:collapsed || !!flow,theme:this.theme,width}));
+      const backToPlan = todos.length && flow?.ended !== undefined && flow.phase === 'completed';
+      const lines = flow && !backToPlan ? flowLines(flow,width,collapsed,this.theme,Date.now(),todos)
+        : todoLines(todos, {collapsed,theme:this.theme,width});
+      if (flow && backToPlan && !collapsed) {
+        const detail = flow.spending ? ' · '+flow.spending : '';
+        lines.push(truncateToWidth(this.theme.fg('dim','Agents completed · /todos'+detail),width,'…'));
+      }
       this.cached = {width,lines};
     }
     return this.cached.lines;

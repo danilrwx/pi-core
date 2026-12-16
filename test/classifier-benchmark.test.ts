@@ -52,6 +52,11 @@ test('benchmark requires consent, honors cancellation and stops on provider fail
       async classify(model:{provider:string}) { calls.push(model.provider); throw new Error('unavailable'); },
     },
   } as unknown as ExtensionContext;
+  await benchmark(ctx,'demo/unknown');
+  assert.match(notices.at(-1)!, /\/jev benchmark \[PROVIDER/);
+  const { benchmarkPrompts } = await import('../benchmarks/jev/prompt-benchmark.ts');
+  await benchmarkPrompts(ctx,'flant 0',2500,'battery');
+  assert.match(notices.at(-1)!, /Use \/jev benchmark battery/);
   await benchmark(ctx);
   assert.equal(calls.length,0);
   consent = true;

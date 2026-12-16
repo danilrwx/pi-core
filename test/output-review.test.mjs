@@ -76,20 +76,27 @@ test('feature route, threshold, savings and private session-local review with ev
   assert.equal(await run(),undefined);
   probability = 1;
   const out = await run();
-  const id = out.content[0].text.match(/\/output-original ([\w-]+)/)[1];
+  const id = out.content[0].text.match(/\/output show ([\w-]+)/)[1];
   const stats = classifierStats().find(row => row.feature === 'output');
   assert.equal(stats.applied,1);
   assert.equal(stats.savedChars,text.length - out.content[0].text.length);
   assert.doesNotMatch(JSON.stringify(out), /entry26/);
   assert.doesNotMatch(JSON.stringify([requests, stats]), /private|git status -s/);
-  await commands['output-original'](id,ctx);
+  await commands.output(`show ${id}`,ctx);
   assert.deepEqual(viewed,[text]);
   session = 'two';
-  await commands['output-original'](id,ctx);
+  await commands.output(`show ${id}`,ctx);
   assert.match(notes.at(-1), /unavailable/);
   session = 'one';
   for (let i=0;i<12;i++) await run();
-  await commands['output-original'](id,ctx);
+  await commands.output(`show ${id}`,ctx);
   assert.equal(notes.length,2);
+  for (const args of ['show', 'show one two']) {
+    await commands.output(args,ctx);
+    assert.equal(notes.at(-1),'Use /output show ID');
+  }
+  writeFileSync(join(dir,'classifier.json'), '{}');
+  await commands.output('status',ctx);
+  assert.match(notes.at(-1), /\/jev status/);
   assert.deepEqual(viewed,[text]);
 });

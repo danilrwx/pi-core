@@ -47,7 +47,7 @@
         },
         {
           "path": "extensions/background-jobs/index.ts",
-          "sha256": "6d15f9bebad8cfcde681c0cb366061522bb3e462e8171801cdd04270c9348add",
+          "sha256": "55c3ad94a1afc1db0afa37a67a5c99444093ec9d5eeb8a46750813475abea80f",
           "modified": true
         },
         {
@@ -71,7 +71,7 @@
       "files": [
         {
           "path": "extensions/btw/index.ts",
-          "sha256": "ef280ffb228a259eecaed656cad14cc9081e77f9379da289ec0f3272a932ad63",
+          "sha256": "21a6b16cf0ca32b1910ee766fe40094b2781c9c64f62ff30cb5922e343341eaf",
           "modified": true
         },
         {
@@ -233,12 +233,12 @@
       "files": [
         {
           "path": "extensions/golangci-lint/index.ts",
-          "sha256": "01920161edde8e6fb97b2727404cfd8dca16b7dcae9ed6016b9b8a91e711323b",
+          "sha256": "b3f1b393aaae393c47b9435f795878e5e568ede2f795c5247e843d3feb4e94bb",
           "modified": true
         },
         {
           "path": "extensions/sessions/handoff.ts",
-          "sha256": "42d6372c91072cc57f3927df53be5feada50d68920952eac49a8b47b55da4a1b",
+          "sha256": "ea22c2a52433e2d446fdac9b2159579aa2cc09d1c952d86eddbf864e3027fd09",
           "modified": true
         },
         {
@@ -248,7 +248,7 @@
         },
         {
           "path": "extensions/code-intelligence/lsp.ts",
-          "sha256": "1e45dc122133aafd489a6a235edb4928e9d6348877043b91b20574e68ff4d9fd",
+          "sha256": "5257135df533581d90161c9190a72c8684dd9b39e298cc12eb3d33df4baba169",
           "modified": true
         },
         {

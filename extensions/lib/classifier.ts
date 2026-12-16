@@ -11,7 +11,7 @@ export function classifierError(ctx: ExtensionContext, reason: string, feature?:
   const config = feature && root ? featureConfig(feature, root) : root;
   if (feature) reason = feature + ': ' + reason;
   const cause = config ? reason + ' (' + config.order.join(' → ') + ')' : 'Invalid classifier.json';
-  ctx.ui?.notify?.(cause + '. ' + (config ? 'Use /classifier to choose a model, /classifier flant or /login openrouter. ' : '') +
+  ctx.ui?.notify?.(cause + '. ' + (config ? 'Use /jev to choose a model, /jev flant or /login openrouter. ' : '') +
     'Config: ' + configPath() + ' e.g. {"order":["openrouter","flant"]}.', 'error');
 }
 

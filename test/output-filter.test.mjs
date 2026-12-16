@@ -21,7 +21,14 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   writeFileSync(settings.configPath(), JSON.stringify({order:['demo'],features:{output:'off'}}), {flag:'wx'});
   let hook, command, probability = 0.96;
   const requests = [], notes = [];
-  filter.default({on(name, fn) { hook = fn; }, registerCommand(name, cmd) { command = cmd.handler; }});
+  const commands = {};
+  filter.default({on(name, fn) { hook = fn; }, registerCommand(name, cmd) { commands[name] = cmd; }});
+  assert.deepEqual(Object.keys(commands), ['output']);
+  command = commands.output.handler;
+  const complete = commands.output.getArgumentCompletions;
+  assert.deepEqual(complete('').map(item => item.value), ['auto','on','off','shadow','status','show']);
+  assert.deepEqual(complete('sh').map(item => item.value), ['shadow','show']);
+  assert.equal(complete('show '), null);
   const ctx = {ui:{notify: msg => notes.push(msg)}, modelRegistry:{
     getModelsOfType: () => [{provider:'demo',id:'jev-test'}], getProviderAuthStatus: () => ({configured:true}),
     async classify(model, body) {
@@ -33,8 +40,20 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   const input = {command:`for i in {1..100}; do echo 'PRIVATE duplicate'; done; echo 'warning: keep'; for i in {1..100}; do echo "Progress: $i%"; done; echo done`};
   const result = await sdk.createBashToolDefinition(dir).execute('test', input);
   const event = {toolName:'bash',input,...result};
+  await command('',ctx);
+  assert.match(notes.at(-1), /Output filter: off/);
+  await command('status',ctx);
+  assert.equal(notes.at(-1), notes.at(-2));
+  for (const invalid of ['on extra', 'status extra', 'unknown']) {
+    await command(invalid,ctx);
+    assert.match(notes.at(-1), /Use \/output /);
+    assert.equal(settings.featureConfig('output').mode, 'off');
+  }
+  await command('auto',ctx);
+  assert.equal(settings.featureConfig('output').mode, 'auto');
+  await command('off',ctx);
   await command('on',ctx);
-  assert.match(notes.at(-1),/shadow/);
+  assert.match(notes.at(-1),/\/output shadow/);
   assert.equal(await hook(event,ctx),undefined);
   await command('shadow',ctx);
   for (const extra of [{isError:true},{parentToolCallId:'nested'},{structuredContent:{...result.structuredContent,exit_code:1}},{structuredContent:{...result.structuredContent,truncated:true}}]) {

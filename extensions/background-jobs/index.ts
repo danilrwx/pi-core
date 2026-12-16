@@ -557,7 +557,7 @@ function installBackgroundJob(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("jobs", {
-    description: "List background jobs and monitors; choose a running one to stop it",
+    description: "View and stop background jobs and monitors",
     handler: async (_args, ctx) => jobsCommand(ctx),
   });
 

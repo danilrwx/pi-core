@@ -62,8 +62,8 @@ console.log(plan === "invalid" ? "private invalid JSON" : JSON.stringify(result)
 function tool(commands: Commands = {}, events?: object, appendUsage?: (entry:any)=>void) {
   const tools: TestTool[] = [];
   orchestrator({ events, appendUsage, registerCommand: (name, command) => commands[name] = command, registerTool: t => tools.push(t) });
-  assert.ok(tools.length <= 1);
-  return tools[0];
+  assert.deepEqual(tools.map(t => t.name).sort(), tools.length ? ['delegate','orchestrate'] : []);
+  return tools.find(t => t.name === 'orchestrate')!;
 }
 
 async function context(cwd: string, current = model, config = provider) {
@@ -86,7 +86,7 @@ test("built in by default; bad plans and controller failures cannot leak control
   delete process.env.MANAGED_FLOW;
   const commands: Commands = {};
   assert.equal(tool(commands).name, "orchestrate");
-  assert.ok(commands["flow-preset"]);
+  assert.ok(commands["agents"]);
   for (const value of ["controller.ts", join(cwd, "AGENTS.md"), join(cwd, "missing/controller.ts")]) {
     process.env.MANAGED_FLOW = value;
     assert.equal(tool(), undefined);
@@ -382,14 +382,14 @@ test("Provider chooses the middle of a five-model ladder, with prices from the c
   assert.equal(ctx.model.id, "fake");
 });
 
-test('Pi /flow-preset gpt: subscription only, no API fallback, no global changes',
+test('Pi /agents gpt: subscription only, no API fallback, no global changes',
   async t => {
   const { cwd } = fixture(t);
   process.env.MANAGED_FLOW = controller;
   const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'private-'));
   const commands: Commands = {}, entry = tool(commands), ctx = await context(cwd);
   const before = process.env.FLOW_PRESET;
-  await commands['flow-preset'].handler('gpt', { ...ctx, ui:{notify(){}} });
+  await commands['agents'].handler('gpt', { ...ctx, ui:{notify(){}} });
   assert.equal(process.env.FLOW_PRESET, before);
   const run = async (plan: string, session: object, request = 'lookup') => {
     writeFileSync(join(home, `${plan}.json`), JSON.stringify({ cwd, intent:'research', request,
@@ -599,7 +599,7 @@ test('classifier command saves JSON, preserves options and never falls back from
     ].filter(model=>!p || model.provider===p),
     getProviderAuthStatus:()=>({configured:true})
   }} as unknown as Parameters<typeof classifiers>[0];
-  const run = (args:string)=>commands.classifier.handler(args,ctx);
+  const run = (args:string)=>commands.jev.handler(args,ctx);
   const previousHome = process.env.HOME;
   process.env.HOME = process.env.PI_CODING_AGENT_DIR;
   t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
@@ -614,12 +614,12 @@ test('classifier command saves JSON, preserves options and never falls back from
   }
   await run('auto');
   assert.deepEqual(JSON.parse(readFileSync(configPath(),'utf8')),{order:['openrouter','flant'],memory:true,threshold:0.7});
-  await run('jev');
+  await run('pin');
   assert.deepEqual(JSON.parse(readFileSync(configPath(),'utf8')),{order:['flant/demo/jev'],memory:true,threshold:0.7});
   await run('openrouter');
   assert.deepEqual(classifiers(ctx),[]);
   await assert.rejects(classify(ctx,{state:{},questions:{}},new AbortController().signal));
-  assert.match(messages.at(-1)!,/\/classifier.*\/login openrouter/);
+  assert.match(messages.at(-1)!,/\/jev.*\/login openrouter/);
   writeFileSync(configPath(),'{broken');
   await run('auto');
   assert.match(messages.at(-1)!,/Invalid classifier.json/);
@@ -767,7 +767,7 @@ test('parallel change: no write tools before approval, worker stages snapshot an
   assert.ok(frames.at(-1).rows.every((r:any)=>r.status==='completed'));
   assert.match(frames.at(-1).spending,/est\./);
   assert.doesNotMatch(JSON.stringify(frames),/git rev-parse|secret-|Your role is/);
-  assert.match(notes.at(-1)!, /3 agents · 5 calls .*usage → 9/);
+  assert.match(notes.at(-1)!, /3 agents · 5 calls .*usage agents/);
   assert.deepEqual(records.map(e=>JSON.parse(e.note).role),['planner','R:reviewer','review','planner','W:worker','W:worker','T:tester','T:tester']);
   assert.equal(new Set(records.map(e=>JSON.parse(e.note).id)).size,6);
   assert.equal(existsSync(join(cwd,'wt')),false);
@@ -789,4 +789,281 @@ test('a blocked dependency stops the team without starting follow-up work or rep
     assert.deepEqual(details.questions,['Which target?']);
   }
   assert.equal(calls,2);
+});
+
+
+test('chat review: real Pi delegates a completed diff without a plan, shell replay or inherited history', async t => {
+  const {cwd, calls} = fixture(t);
+  const {runtime} = await context(cwd);
+  const agentDir = sdk.getAgentDir(), settingsManager = sdk.SettingsManager.inMemory({cacheWarming:'off', retry:{enabled:false}});
+  const frames:any[] = [];
+  let runs = 0;
+  const resourceLoader = new sdk.DefaultResourceLoader({cwd, agentDir, settingsManager, noExtensions:true,
+    noSkills:true, noThemes:true, noPromptTemplates:true, noContextFiles:true,
+    additionalExtensionPaths:[join(import.meta.dirname,'../extensions/orchestrator/index.ts')],
+    disabledBuiltinExtensions:['mcp','llama','codemode'], extensionFactories:[pi => {
+      pi.events.on('pi-core:flow-progress', frame => frames.push(frame));
+      pi.registerTool({name:'bash',label:'Fixture',description:'Fixture only',parameters:{type:'object',properties:{command:{type:'string'}}},
+        async execute() { runs++; return {content:[{type:'text',text:'diff --git a/parser b/parser\n+fixture-change'}],details:{private:'hidden-details'}}; }});
+    }]});
+  await resourceLoader.reload();
+  const {session} = await sdk.createAgentSession({cwd, agentDir, settingsManager, resourceLoader, model, modelRuntime:runtime,
+    tools:['bash','delegate'], sessionManager:sdk.SessionManager.inMemory(cwd)});
+  t.after(()=>session.dispose());
+  const command = 'glab mr diff 969';
+  const parent:string[] = [], children:string[] = [];
+  t.mock.method(globalThis,'fetch',async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    const messages = JSON.stringify(body.messages);
+    if (body.model === 'fake') {
+      parent.push(messages);
+      if (parent.length === 1) return response(null,'bash',{command});
+      if (parent.length === 2) return response(null,'delegate',{context:'Review parser',commands:[command],tasks:[
+        {id:'A',role:'reviewer',goal:'Check logic'}, {id:'B',role:'tester',goal:'Check coverage'},
+        {id:'C',role:'explorer',goal:'Compare evidence',dependsOn:['A','B']},
+      ]});
+      return response('review finished');
+    }
+    children.push(messages);
+    assert.deepEqual(body.tools.map((v:any)=>v.function.name).sort(),['snapshot_read','snapshot_search']);
+    if (!messages.includes('fixture-change')) return response(null,'snapshot_read',{path:'result-1.txt'});
+    return response(JSON.stringify({status:'done',summary:messages.includes('Check logic')?'logic report':'coverage report'}));
+  });
+  await session.prompt('Review MR 969. Private parent note.');
+  assert.match(parent[0],/nontrivial MR/);
+  const result = session.messages.find(m => m.role === 'toolResult' && m.toolName === 'delegate');
+  assert.equal(result?.details?.state,'completed',JSON.stringify(result));
+  assert.equal(result.details.findings.length,3);
+  assert.equal(runs,1);
+  assert.equal(children.length,6);
+  assert.doesNotMatch(JSON.stringify(children),/Private parent|hidden-details|PRIVATE CONTEXT/);
+  assert.ok(children.some(m => m.includes('Compare evidence') && m.includes('logic report') && m.includes('coverage report')));
+  assert.ok(parent.at(-1)?.includes('logic report'));
+  assert.equal(frames.at(-1).phase,'completed');
+  assert.ok(frames.at(-1).spending);
+  assert.equal(session.sessionManager.getBranch().filter(e=>e.type==='usage' && e.kind==='pi-core:agent:v1').length,6);
+  assert.deepEqual(calls(),[]);
+});
+
+
+test('delegate refuses stale, failed and oversized attachments and unsafe graphs before dispatch', async t => {
+  const {cwd} = fixture(t);
+  const ctx = await context(cwd);
+  const command = 'glab mr diff 969';
+  const call = {role:'assistant',content:[{type:'toolCall',name:'bash',id:'cmd',arguments:{command}}]};
+  const result = {role:'toolResult',toolName:'bash',toolCallId:'cmd',content:[{type:'text',text:'old'}]};
+  const params = {context:'Review',commands:[command],tasks:[{id:'A',role:'reviewer',goal:'Check logic'}]};
+  let delegate:any;
+  const commands:Commands = {};
+  orchestrator({registerCommand:(name,command)=>commands[name]=command,registerTool:tool=>{if(tool.name==='delegate') delegate=tool;}});
+  const run = (messages:object[], args:object=params) => delegate.execute('id',args,undefined,undefined,{
+    ...ctx,sessionManager:{...ctx.sessionManager,getBranch:()=>messages.map(message=>({type:'message',message}))},
+  });
+  const fetch = t.mock.method(globalThis,'fetch',async()=>{throw new Error('unexpected dispatch')});
+  for (const messages of [[call,result,{role:'user'}], [call,result,call,{...result,isError:true}],
+    [call,{...result,content:[{type:'text',text:'a'.repeat(65537)}]}], [call,{...result,toolCallId:'other'}]]) {
+    await assert.rejects(run(messages),/bash result/);
+  }
+  await assert.rejects(run([],{...params,tasks:[task('W','worker',[],['parser'])]}),/write assignment/);
+  await assert.rejects(run([],{...params,tasks:[task('A','reviewer',['A'])]}),/cycle/);
+  await commands['agents'].handler('gpt',{...ctx,ui:{notify(){}}});
+  await assert.rejects(run([call,result]),/subscription/);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+
+test('preset builder saves on confirmation, edits, cancels and removes only user ladders', async t => {
+  const {cwd} = fixture(t);
+  const ctx = await context(cwd);
+  const path = join(sdk.getAgentDir(),'flow-presets.json');
+  const commands:Commands = {};
+  tool(commands);
+  const registry = {getAvailable:()=>[model,{...model,provider:'other',id:'path/large'}]};
+  const run = async (args:string, answers:string[], confirm:boolean) => {
+    const notices:string[] = [];
+    await commands['agents'].handler(args,{...ctx,modelRegistry:registry,ui:{
+      notify:(m:string)=>notices.push(m), input:async()=>answers.shift(), confirm:async()=>confirm,
+      select:async (_title:string, options:string[])=>{const answer=answers.shift()!;assert.ok(options.includes(answer),answer);return answer;},
+    }});
+    assert.deepEqual(answers,[],notices.join(' '));
+    return notices.join(' ');
+  };
+  const create = ['pair','2',model.provider,'fake','other','path/large','Custom thresholds','2,5'];
+  await run('new',[...create],false);
+  assert.equal(existsSync(path),false);
+  assert.match(await run('new',create,true),/new plans: pair/);
+  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')).pair,[{model:'managed-mock/fake',from:0},{model:'other/path/large',from:2.5}]);
+  await run('edit',['pair','2','Keep managed-mock/fake','Keep other/path/large','Automatic'],true);
+  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')).pair,['managed-mock/fake','other/path/large']);
+  await run('delete',['pair'],true);
+  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')),{});
+});
+
+test('custom ladder routes SDK children across providers for chat and named plans without fallback or parent changes',async t=>{
+  const {cwd} = fixture(t);
+  delete process.env.MANAGED_FLOW;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd,'mix-'));
+  const ctx = await context(cwd);
+  ctx.runtime.registerProvider('other',{...provider,models:[{...model,provider:'other',id:'path/cheap'}]});
+  mkdirSync(sdk.getAgentDir(),{recursive:true});
+  const path = join(sdk.getAgentDir(),'flow-presets.json');
+  writeFileSync(path,JSON.stringify({pair:['other/path/cheap','managed-mock/expert']}));
+  const commands:Commands = {}, tools:any = {};
+  orchestrator({registerCommand:(name,c)=>commands[name]=c,registerTool:tool=>tools[tool.name]=tool});
+  await commands['agents'].handler('pair',{...ctx,ui:{notify(){}}});
+  const requests:string[] = [];
+  t.mock.method(globalThis,'fetch',async (_url, init)=>{
+    const body = JSON.parse(String(init?.body));
+    requests.push(body.model);
+    return response(JSON.stringify(body.tools?.length ? {status:'done',summary:'ok'} : {conclusion:'ok',sources:['a'],unknown:[]}));
+  });
+  const args = {context:'Review',tasks:[{id:'A',role:'explorer',goal:'lookup'},{id:'B',role:'reviewer',goal:'security'}]};
+  const run = () => tools.delegate.execute('id',args,undefined,undefined,ctx);
+  assert.equal((await run()).details.state,'completed');
+  assert.deepEqual(requests.sort(),['expert','path/cheap']);
+  writeFileSync(join(home,'demo.json'),JSON.stringify({cwd,intent:'research',request:'lookup',bounds:'snapshot',stop:'sources found',files:{a:'text'}}));
+  const {details} = await tools.orchestrate.execute('id',{plan:'demo'},undefined,undefined,ctx);
+  assert.equal(details.state,'researched');
+  assert.equal(details.last_model.model,'other/path/cheap');
+  assert.equal(ctx.model.id,'fake');
+  writeFileSync(path,JSON.stringify({pair:['other/missing','managed-mock/expert']}));
+  args.tasks.pop();
+  assert.equal((await run()).details.state,'blocked');
+  assert.equal(requests.length,3);
+});
+
+
+test('agents menu, presets and concurrency settings stay local to each session', async t=>{
+  const {cwd} = fixture(t);
+  const commands:Commands = {};
+  tool(commands);
+  assert.deepEqual(Object.keys(commands),['agents']);
+  const replies=['Presets','gpt','Settings','1'];
+  const notices:string[] = [];
+  const ctx = {cwd,hasUI:true,model,sessionManager:{getSessionId:()=>cwd},ui:{
+    select:async (_title:string, options:string[])=>{const value=replies.shift()!;assert.ok(options.includes(value));return value;},
+    notify:(message:string)=>notices.push(message),
+  }};
+  await commands.agents.handler('',ctx);
+  await commands.agents.handler('',ctx);
+  assert.deepEqual(replies,[]);
+  await commands.agents.handler('status',ctx);
+  assert.match(notices.at(-1)!,/Preset: gpt .*Concurrency: 1/);
+  await commands.agents.handler('status',{...ctx,sessionManager:{getSessionId:()=>cwd+'-other'}});
+  assert.match(notices.at(-1)!,/Preset: current .*Concurrency: 3/);
+});
+
+
+test('agents usage opens the existing report without an extra model call', async t=>{
+  const {cwd,calls} = fixture(t);
+  const commands:Commands = {}, messages:any[] = [];
+  orchestrator({registerCommand:(name,c)=>commands[name]=c,registerTool(){},sendMessage:(message,options)=>messages.push({message,options})});
+  await commands.agents.handler('usage',{cwd,hasUI:false,sessionManager:{getSessionId:()=>cwd,getBranch:()=>[]},
+    ui:{notify:(text:string)=>assert.fail(text)}});
+  assert.match(messages[0].message.content,/Agents · current branch/);
+  assert.equal(messages[0].options.triggerTurn,false);
+  assert.deepEqual(calls(),[]);
+});
+
+test('delegate reserves a tool-free final turn after six snapshot reads without replay', async t => {
+  const {cwd} = fixture(t);
+  const ctx = await context(cwd);
+  const frames:any[] = [], tools:any = {};
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool, events:{emit:(name,frame)=>{if(name==='pi-core:flow-progress') frames.push(frame);}}});
+  const counts:number[] = [];
+  t.mock.method(globalThis,'fetch',async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    counts.push(body.tools?.length ?? 0);
+    if (counts.length <= 6) return response(null,'snapshot_search',{query:'fixture'});
+    return response(JSON.stringify({status:'done',summary:'checked'}));
+  });
+  const result = await tools.delegate.execute('id',{context:'fixture',tasks:[{id:'review',role:'reviewer',goal:'Check logic'}]},undefined,undefined,ctx);
+  assert.deepEqual(counts,[2,2,2,2,2,2,0]);
+  assert.equal(result.details.state,'completed');
+  assert.ok(frames.at(-1).rows[0].model);
+});
+
+
+test('one-model presets save and edit without asking for thresholds', async t => {
+  const {cwd} = fixture(t);
+  const commands: Commands = {};
+  tool(commands);
+  const answers = ['solo','1',model.provider,'fake','solo','1',model.provider,'light'];
+  const ctx = {cwd, sessionManager:{getSessionId:()=>cwd}, modelRegistry:{getAvailable:()=>provider.models}, ui:{
+    input:async()=>answers.shift(), confirm:async()=>true, notify(){},
+    select:async (_title:string, options:string[])=>{const answer=answers.shift()!; assert.ok(options.includes(answer)); return answer;},
+  }};
+  const saved = () => JSON.parse(readFileSync(join(sdk.getAgentDir(),'flow-presets.json'),'utf8'));
+  await commands.agents.handler('new',ctx);
+  assert.deepEqual(saved(),{solo:['managed-mock/fake']});
+  await commands.agents.handler('edit',ctx);
+  assert.deepEqual(saved(),{solo:['managed-mock/light']});
+  assert.deepEqual(answers,[]);
+});
+
+test('agents model pins one exact model for delegation and new plans in this session only', async t => {
+  const {cwd} = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd,'direct-'));
+  const ctx = await context(cwd);
+  const child = {...model,provider:'other',id:'path/only'};
+  ctx.runtime.registerProvider('other',{...provider,models:[child]});
+  const commands:any = {}, tools:any = {}, notices:string[] = [];
+  orchestrator({registerCommand:(name,c)=>commands[name]=c,registerTool:tool=>tools[tool.name]=tool});
+  assert.ok(commands.agents.getArgumentCompletions('mo').some(c=>c.value==='model'));
+  const answers = ['other','path/only'];
+  let confirm = true;
+  const interactive = {...ctx,hasUI:true,ui:{
+    notify:(message:string)=>notices.push(message), confirm:async()=>confirm,
+    select:async (_title:string, options:string[])=>{const answer=answers.shift()!; assert.ok(options.includes(answer),answer); return answer;},
+  }};
+  const command = (args:string) => commands.agents.handler(args,interactive);
+  await command('model');
+  assert.match(notices.at(-1)!,/other\/path\/only/);
+  assert.deepEqual(answers,[]);
+  confirm = false;
+  await command('model managed-mock/fake');
+  await command('model other/missing');
+  assert.match(notices.at(-1)!,/Unavailable model/);
+  await command('status');
+  assert.match(notices.at(-1)!,/other\/path\/only/);
+  await commands.agents.handler('status',{...interactive,sessionManager:{getSessionId:()=>cwd+'-other'}});
+  assert.match(notices.at(-1)!,/Preset: current/);
+  const requests:string[] = [];
+  t.mock.method(globalThis,'fetch',async (_url, init)=>{
+    const body = JSON.parse(String(init?.body));
+    requests.push(body.model);
+    return response(JSON.stringify(body.tools?.length ? {status:'done',summary:'ok'} : {conclusion:'ok',sources:['a'],unknown:[]}));
+  });
+  const args = {context:'Review',tasks:[{id:'A',role:'explorer',goal:'lookup'},{id:'B',role:'reviewer',goal:'security'}]};
+  const delegate = () => tools.delegate.execute('id',args,undefined,undefined,ctx);
+  assert.equal((await delegate()).details.state,'completed');
+  const run = async (plan:string, model_preset?:string) => {
+    writeFileSync(join(home,plan+'.json'),JSON.stringify({cwd,model_preset,intent:'research',request:'lookup',bounds:'snapshot',stop:'sources found',files:{a:'text'}}));
+    return (await tools.orchestrate.execute('id',{plan},undefined,undefined,ctx)).details;
+  };
+  assert.equal((await run('direct')).last_model.model,'other/path/only');
+  assert.deepEqual(requests,['path/only','path/only','path/only']);
+  assert.equal((await run('override','current')).state,'researched');
+  assert.notEqual(requests.at(-1),'path/only');
+  confirm = true;
+  await command('model managed-mock/fake');
+  await delegate();
+  assert.deepEqual(requests.slice(4),['fake','fake']);
+  assert.equal(ctx.model.id,'fake');
+  assert.equal(process.env.FLOW_PRESET,'current');
+  assert.equal(existsSync(join(sdk.getAgentDir(),'flow-presets.json')),false);
+});
+
+test('a persisted session route cannot authorize a different provider, ID or billing mode', async t => {
+  const {cwd} = fixture(t);
+  const {runStage} = await jiti.import('../extensions/orchestrator/index.ts');
+  const stage = {customPreset:'@session',difficulty:1,provider:'other',provider_model:'path/only',role:'worker',prompt:'inspect',seconds:5};
+  const ctx = {cwd,model,modelRegistry:{find:()=>model}};
+  const selection = {name:'@session',model:'other/path/only'};
+  await assert.rejects(runStage(ctx,stage),/no longer available/);
+  for (const change of [{provider:'managed-mock'},{provider_model:'fake'},{subscription_model:'path/only'}]) {
+    await assert.rejects(runStage(ctx,{...stage,...change},undefined,[],undefined,selection),/preset changed/);
+  }
+  await assert.rejects(runStage(ctx,stage,undefined,[],undefined,selection),/Missing preset model/);
 });

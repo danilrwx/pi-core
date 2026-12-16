@@ -41,7 +41,7 @@ test('recommendations never load skills, never transmit raw prompts and require 
     getModelsOfType:(_:string,provider:string)=>[{provider,id:'jev-demo'}], getProviderAuthStatus:()=>({configured:true}),
     classify:async (model:any,body:any)=>{requests.push({model,body});return {stopReason:'stop',answers:{s0:{type:'bool',probability:.91}}};},
   }};
-  const run = (s:string)=>commands.classifier.handler('feature skills '+s,ctx);
+  const run = (s:string)=>commands.jev.handler('feature skills '+s,ctx);
   const event = {messageType:'user',prompt:'private.customer asks about network latency',systemPromptOptions:{skills:[{name:'tracing'}],sections:{required:'always'}}};
   const suggest = (prompt=event.prompt)=>hooks.before_agent_start({...event,prompt},ctx);
   await suggest(); await run('shadow demo');
@@ -167,13 +167,21 @@ test('all six features share the selected Jev; legacy allowlists are retired and
     getProviderAuthStatus:()=>({configured:true}),
     classify:async(m:{id:string},_:unknown,opts:any)=>{calls.push(m.id);opts.onResponse({status:402});return {stopReason:'error'};},
   }};
-  const run=(s:string)=>commands.classifier.handler(s,ctx);
+  assert.equal(commands.classifier, undefined);
+  const complete = (prefix:string) => commands.jev.getArgumentCompletions(prefix)?.map((item:{value:string}) => item.value);
+  assert.deepEqual(complete('p'), ['pin']);
+  assert.deepEqual(complete('feature sk'), ['feature skills']);
+  assert.deepEqual(complete('feature skills sh'), ['feature skills shadow']);
+  assert.deepEqual(complete('benchmark q'), ['benchmark quantiles']);
+  assert.deepEqual(complete('compare fl'), ['compare flant']);
+  assert.equal(complete('jev'), undefined);
+  const run=(s:string)=>commands.jev.handler(s,ctx);
   await saveClassifier({order:['primary','backup'],features:{output:{mode:'auto',order:['backup']}}});
   for (const name of ['sessions','memory','skills'] as const) {
     await assert.rejects(classify(ctx,{state:{},questions:{}},AbortSignal.timeout(1000),name));
     assert.deepEqual(calls.splice(0),['typesafe/jev-1.13']);
   }
-  await run('jev');
+  await run('pin');
   const pinned=classifierConfig()!;
   assert.deepEqual(pinned.order,['primary/typesafe/jev-1.13']);
   writeFileSync(configPath(),JSON.stringify({...pinned,privateFallback:['backup']}));

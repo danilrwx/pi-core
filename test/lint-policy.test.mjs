@@ -21,7 +21,11 @@ test('automatic lint checks only successful writes and forces fixes off', async 
   writeFileSync(join(cwd,'.golangci.yml'),'');
   writeFileSync(join(cwd,'golangci-lint'),'#!/bin/sh\necho "$@" >> calls\n',{mode:0o700});
   const hooks = {}, ctx = {cwd,hasUI:false};
-  lint({on:(name,fn)=>hooks[name]=fn,registerCommand(){},sendMessage(){}});
+  const commands = {};
+  lint({on:(name,fn)=>hooks[name]=fn,registerCommand:(name,cmd)=>commands[name]=cmd,sendMessage(){}});
+  assert.deepEqual(Object.keys(commands),['lint']);
+  assert.deepEqual(commands.lint.getArgumentCompletions('').map(i=>i.value), ['status','on','off']);
+  assert.deepEqual(commands.lint.getArgumentCompletions('off ').map(i=>i.value), ['off project','off global']);
   await hooks.session_start({},ctx);
   await hooks.tool_result({toolName:'write',input:{path:'ok/a.go'}},ctx);
   await hooks.tool_result({toolName:'edit',input:{path:'bad/b.go'},isError:true},ctx);

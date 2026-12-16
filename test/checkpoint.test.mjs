@@ -74,7 +74,7 @@ test("edit checkpoints are grouped per turn and restore the pre-state", async ()
     assert.equal(h.entries[0].customType, "pi-core:checkpoint");
     assert.equal(h.entries[0].data.files[0].existed, true);
     assert.equal(await readFile(file, "utf8"), "changed\n");
-    await h.commands.get("checkpoint").handler("restore 1", h.ctx);
+    await h.commands.get("checkpoints").handler("restore 1", h.ctx);
     assert.equal(await readFile(file, "utf8"), "original\n");
     assert.equal(h.entries.length, 2, "a safety checkpoint must be added");
     assert.equal(h.entries[1].data.safety, true);
@@ -96,7 +96,7 @@ test("a newly created file is deleted on restore, and a failed write is ignored"
     await h.handlers.get("tool_result")({ toolCallId: "w2", toolName: "write", isError: true }, h.ctx);
     await h.handlers.get("agent_settled")({}, h.ctx);
     assert.equal(h.entries.length, 1, "failed write adds no checkpoint");
-    await h.commands.get("checkpoint").handler("restore 1", h.ctx);
+    await h.commands.get("checkpoints").handler("restore 1", h.ctx);
     await assert.rejects(readFile(file, "utf8"), /ENOENT/);
   });
 });
