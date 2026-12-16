@@ -1,3 +1,5 @@
+import { collapseEligible } from '../lib/routine-rules.ts';
+
 const labels = {
   status: 'matching git status entries', generated: 'generated diff lines', lint: 'repeated lint findings',
   healthy: 'healthy progress updates',
@@ -106,18 +108,18 @@ export function candidate(text: string, command: unknown) {
     }
     start = end;
   }
-  if (groups.reduce((n, g) => n + g.saved, 0) < 512) return;
-  const kindsPresent = [...new Set(groups.map(g => g.kind))];
+  const eligible = groups.filter(g => collapseEligible(counts[g.kind]));
+  if (eligible.reduce((n, g) => n + g.saved, 0) < 512) return;
+  const kindsPresent = [...new Set(eligible.map(g => g.kind))];
   const questions = Object.fromEntries(kindsPresent.map(kind => [kind, {
     type: 'bool' as const,
     instructions: `Is it useful to condense ${labels[kind]} in this successful shell log? Keep endpoints, omission counts, other lines and summaries.`,
     criteria: {true: 'Substantial redundant output', false: 'Keep full output if uncertain'},
   }]));
   const state = {lines:lines.length, ...counts};
-  // Single-category cloud requests work better with just the eligible count.
-  // Keep the original multi-label format for local models and mixed logs.
-  function request(local: boolean) {
-    if (local || kindsPresent.length !== 1) return {state, questions};
+  // Only numeric counts and fixed questions leave the output filter.
+  function request() {
+    if (kindsPresent.length !== 1) return {state, questions};
     const kind = kindsPresent[0];
     const what = kind === 'generated' ? 'generated lockfile or code lines in a requested overview' :
       kind === 'tests' ? 'passing test lines' : labels[kind];
@@ -130,7 +132,7 @@ export function candidate(text: string, command: unknown) {
   return {state, questions, request, kindsPresent, render(approved: Set<Kind>) {
     const compact: string[] = [];
     let cursor = 0;
-    for (const group of groups) {
+    for (const group of eligible) {
       if (!approved.has(group.kind)) continue;
       compact.push(...lines.slice(cursor, group.start + 1), group.marker);
       cursor = group.end - 1;

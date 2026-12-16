@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { classifiers, classify } from '../lib/classifier.ts';
-import { applied, hasSample, measured, observed, resetSample } from '../lib/classifier-stats.ts';
-import { collapseEligible } from '../lib/routine-rules.ts';
+import { classify } from '../lib/classifier.ts';
+import { applied, hasSample, resetSample } from '../lib/classifier-stats.ts';
 import { preview, policyKey, featureConfig, setFeatureMode } from '../lib/classifier-config.ts';
 
 import { candidate } from './compact.ts';
@@ -49,27 +48,15 @@ export default function outputFilter(pi: ExtensionAPI) {
     const session = ctx.sessionManager?.getSessionId() ?? ctx;
     try {
       const approved = new Set<typeof plan.kindsPresent[number]>();
-      let key = 'rules/local';
-      if (config.order[0] === 'local') {
-        const start = performance.now();
-        for (const kind of plan.kindsPresent) {
-          if (collapseEligible(plan.state[kind])) approved.add(kind);
-        }
-        measured('output', key, performance.now() - start, true, 0);
-        if (shadow) observed('output', policyKey('output'));
-      } else {
-        const timeout = AbortSignal.timeout(config.timeoutMs);
-        const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
-        const provider = classifiers(ctx, 'output')[0]?.model.provider;
-        const decision = await classify(ctx, plan.request(provider === 'local' || provider === 'llama.cpp'), signal, 'output');
-        if (signal.aborted || session !== (ctx.sessionManager?.getSessionId() ?? ctx) ||
-            JSON.stringify(featureConfig('output')) !== JSON.stringify(config)) return;
-        key = decision.key;
-        for (const kind of plan.kindsPresent) {
-          const answer = decision.result.answers?.[kind];
-          if (answer?.type !== 'bool' || !Number.isFinite(answer.probability) || answer.probability < 0 || answer.probability > 1) return;
-          if (answer.probability >= config.threshold) approved.add(kind);
-        }
+      const timeout = AbortSignal.timeout(config.timeoutMs);
+      const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+      const {key, result} = await classify(ctx, plan.request(), signal, 'output');
+      if (signal.aborted || session !== (ctx.sessionManager?.getSessionId() ?? ctx) ||
+          JSON.stringify(featureConfig('output')) !== JSON.stringify(config)) return;
+      for (const kind of plan.kindsPresent) {
+        const answer = result.answers?.[kind];
+        if (answer?.type !== 'bool' || !Number.isFinite(answer.probability) || answer.probability < 0 || answer.probability > 1) return;
+        if (answer.probability >= config.threshold) approved.add(kind);
       }
       const compact = plan.render(approved);
       if (shadow) {

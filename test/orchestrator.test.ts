@@ -455,20 +455,20 @@ test('Pi defaults to GPT even with provider ladders and never falls through to a
 test('Pi classifier IPC: OpenRouter payment rejection selects the next authorized classifier, not a chat model', async t => {
   const {cwd} = fixture(t);
   const {saveClassifier} = await import('../extensions/lib/classifier-config.ts');
-  await saveClassifier({order:['openrouter','demo/group/judge']});
+  await saveClassifier({order:['openrouter','flant/group/jev-test']});
   process.env.MANAGED_FLOW = controller;
   const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'private-'));
   const ctx = await context(cwd);
   const registry = ctx.modelRegistry;
   const list = registry.getModelsOfType.bind(registry);
   const run = registry.classify.bind(registry);
-  t.mock.method(registry,'getModelsOfType',(type:string,p:string)=>p==='demo'?[{provider:p,id:'group/judge'}]:list(type,p));
+  t.mock.method(registry,'getModelsOfType',(type:string,p:string)=>p==='flant'?[{provider:p,id:'group/jev-test'}]:list(type,p));
   t.mock.method(registry,'getProviderAuthStatus',()=>({configured:true}));
   t.mock.method(registry,'classify',async (m:any,body:any,opts:any)=>{
     assert.deepEqual(body.state,{public_hint:'public'});
     assert.equal(opts.maxRetries,0);
     if(m.provider==='openrouter') return run(m,body,{...opts,apiKey:'mock'});
-    assert.equal(m.id,'group/judge');
+    assert.equal(m.id,'group/jev-test');
     return {stopReason:'stop',answers:{intent:{choice:'research',confidence:0.93},blocker:{choice:'none',confidence:1}}};
   });
   const requests:string[]=[];
@@ -487,7 +487,7 @@ test('Pi classifier IPC: OpenRouter payment rejection selects the next authorize
   assert.equal(requests.length,0);
   const audit = await check('payment');
   assert.deepEqual(requests,['https://openrouter.ai/api/v1/systemone']);
-  assert.equal(audit.classifier,'demo/group/judge');
+  assert.equal(audit.classifier,'flant/group/jev-test');
   assert.equal(audit.fallback,'shadow');
   assert.equal(audit.selected,'discussion');
   status = 503;
@@ -538,38 +538,37 @@ test('orchestrator feature can veto, shadow or restrict plan opt-in but cannot g
   assert.deepEqual(calls, Array(5).fill('demo'));
 });
 
-test('local classifier only: native decision model, explicit chat classifier, no remote fallback', async t => {
-  const {classifiers, classify} = await import('../extensions/lib/classifier.ts');
+test('Jev routing never replays uncertainty, failed calls or cancellation to a backup', async t => {
   fixture(t);
-  const {saveClassifier} = await import('../extensions/lib/classifier-config.ts');
-  await saveClassifier({order:['llama.cpp']});
-  const baseUrl='http://127.0.0.1:9931/v1';
-  const models=[{provider:'llama.cpp',id:'chat',api:'llama-cpp-classify',baseUrl},
-    {provider:'llama.cpp',id:'remote',api:'typesafe-system-one',baseUrl:'https://remote.invalid'},
-    {provider:'llama.cpp',id:'local/judge',api:'typesafe-system-one',baseUrl}];
-  const requests:string[]=[];
-  const ctx={modelRegistry:{
-    getModelsOfType(type:string,p:string){assert.equal(p,'llama.cpp');return models;},
-    getProviderAuthStatus(){return {configured:true};},
-    async classify(m:any,_body:any,options:any){
-      requests.push(m.id);
-      assert.throws(()=>options.fetch('https://remote.invalid'),/loopback/);
-      await options.fetch(m.baseUrl+'/systemone');
-      return {stopReason:'stop',answers:{}};
-    }
+  const {classifiers, classify} = await import('../extensions/lib/classifier.ts');
+  const {routeQuestions} = await import('../flow/routing.ts');
+  const calls:string[] = [];
+  let outcome = 'uncertain';
+  const ctx = {modelRegistry:{
+    getModelsOfType:(_type:string,provider:string) => [{provider,id:'judge'}, {provider,id:'team/jev-test'}],
+    getProviderAuthStatus:()=>({configured:true}),
+    async classify(model:{provider:string,id:string}) {
+      calls.push(model.provider);
+      assert.equal(model.id,'team/jev-test');
+      if (outcome === 'failed') throw new Error('offline');
+      if (outcome === 'cancel') return {stopReason:'aborted',answers:{}};
+      if (outcome === 'malformed') return {stopReason:'stop',answers:{}};
+      return {stopReason:'stop',answers:{intent:{type:'choice',choice:'research',confidence:0.1},
+        blocker:{type:'choice',choice:'none',confidence:1}}};
+    },
   }} as unknown as Parameters<typeof classifiers>[0];
-  const fetch=t.mock.method(globalThis,'fetch',async (_url,init)=>{assert.equal(init?.redirect,'error');return Response.json({});});
-  const res=await classify(ctx,{state:{},questions:{}},new AbortController().signal);
-  assert.equal(res.key,'llama.cpp/local/judge');
-  assert.equal(fetch.mock.callCount(),1);
-  await saveClassifier({order:['local/chat']});
-  assert.equal(classifiers(ctx)[0].model.id,'chat');
-  await saveClassifier({order:['local/remote']});
-  assert.deepEqual(classifiers(ctx),[]);
-  await saveClassifier({order:['llama.cpp']});
-  models.pop();
-  await assert.rejects(classify(ctx,{state:{},questions:{}},new AbortController().signal));
-  assert.deepEqual(requests,['local/judge']);
+  const run = (signal = new AbortController().signal) => classify(ctx,
+    {state:{public_hint:'Inspect the build?'},questions:routeQuestions(false)},signal,'orchestrator');
+  assert.deepEqual(classifiers(ctx).map(c=>c.key), ['openrouter/team/jev-test','flant/team/jev-test']);
+  await assert.rejects(run(AbortSignal.abort()),{name:'AbortError'});
+  assert.equal((await run()).key,'openrouter/team/jev-test');
+  outcome = 'malformed';
+  await run();
+  outcome = 'failed';
+  await assert.rejects(run());
+  outcome = 'cancel';
+  await assert.rejects(run());
+  assert.deepEqual(calls,Array(4).fill('openrouter'));
 });
 
 test('classifier command saves JSON, preserves options and never falls back from invalid settings', async t => {
@@ -581,7 +580,9 @@ test('classifier command saves JSON, preserves options and never falls back from
   register({on() {},registerCommand:(name:string,cmd:Commands[string])=>commands[name]=cmd});
   const messages:string[]=[];
   const ctx = {ui:{notify:(text:string)=>messages.push(text)},modelRegistry:{
-    getModelsOfType:(_type:string,p:string)=>p==='flant'?[{provider:p,id:'demo/jev'}]:[],
+    getModelsOfType:(_type:string,p?:string)=>[
+      {provider:'flant',id:'demo/judge'}, {provider:'flant',id:'demo/jev'},
+    ].filter(model=>!p || model.provider===p),
     getProviderAuthStatus:()=>({configured:true})
   }} as unknown as Parameters<typeof classifiers>[0];
   const run = (args:string)=>commands.classifier.handler(args,ctx);
@@ -589,12 +590,18 @@ test('classifier command saves JSON, preserves options and never falls back from
   process.env.HOME = process.env.PI_CODING_AGENT_DIR;
   t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
   assert.equal(classifiers(ctx)[0].key,'flant/demo/jev');
-  await saveClassifier({order:['local'],memory:true,threshold:0.7});
+  await saveClassifier({order:['openrouter'],memory:true,threshold:0.7});
   await run('flant/demo/jev');
   assert.deepEqual(JSON.parse(readFileSync(configPath(),'utf8')),{order:['flant/demo/jev'],memory:true,threshold:0.7});
-  await run('invalid');
-  assert.match(messages.at(-1)!,/Unknown classifier/);
-  assert.equal(classifiers(ctx)[0].key,'flant/demo/jev');
+  for (const invalid of ['invalid','flant/demo/judge','llama.cpp/jev','local/jev']) {
+    await run(invalid);
+    assert.match(messages.at(-1)!,/Unknown classifier/);
+    assert.equal(classifiers(ctx)[0].key,'flant/demo/jev');
+  }
+  await run('auto');
+  assert.deepEqual(JSON.parse(readFileSync(configPath(),'utf8')),{order:['openrouter','flant'],memory:true,threshold:0.7});
+  await run('jev');
+  assert.deepEqual(JSON.parse(readFileSync(configPath(),'utf8')),{order:['flant/demo/jev'],memory:true,threshold:0.7});
   await run('openrouter');
   assert.deepEqual(classifiers(ctx),[]);
   await assert.rejects(classify(ctx,{state:{},questions:{}},new AbortController().signal));
@@ -606,13 +613,13 @@ test('classifier command saves JSON, preserves options and never falls back from
   assert.equal(readFileSync(configPath(),'utf8'),'{broken');
 });
 
-test('reviewed Jev quantile raises only the child tier; other classifiers and invalid predictions keep the local floor', async t => {
+test('reviewed Jev quantile raises only the child tier; unavailable Jev and invalid predictions keep the plan floor', async t => {
   const {cwd} = fixture(t);
   process.env.MANAGED_FLOW = controller;
   const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'ordinal-'));
   const {saveClassifier} = await import('../extensions/lib/classifier-config.ts');
   const ctx = await context(cwd);
-  let id = '~typesafe/jev-latest', confidence = 0.99, invalid = false;
+  let id = '~typesafe/jev-latest', confidence = 0.99, blockerConfidence = 1, invalid = false;
   const bodies:object[] = [];
   t.mock.method(ctx.modelRegistry,'getModelsOfType',(_type:string,provider:string)=>[{provider,id}]);
   t.mock.method(ctx.modelRegistry,'getProviderAuthStatus',()=>({configured:true}));
@@ -620,12 +627,12 @@ test('reviewed Jev quantile raises only the child tier; other classifiers and in
     bodies.push(body.state);
     assert.deepEqual(Object.keys(body.questions).sort(),['blocker','intent','ordinal']);
     return {stopReason:'stop',answers:{intent:{type:'choice',choice:'research',confidence},
-      blocker:{type:'choice',choice:'none',confidence:1},ordinal:{type:'choice',choice:'medium',confidence:0.1,
+      blocker:{type:'choice',choice:'none',confidence:blockerConfidence},ordinal:{type:'choice',choice:'medium',confidence:0.1,
         probabilities:{trivial:0,easy:0,medium:0.55,hard:0.2,expert:invalid?1:0.25}}}};
   });
   t.mock.method(globalThis,'fetch',async()=>response(JSON.stringify({conclusion:'ok',sources:['wt'],unknown:[]})));
   async function check(plan:string,overrides:object={},risk_review=false) {
-    await saveClassifier({order:[`demo/${id}`],features:{orchestrator:'on'}});
+    await saveClassifier({order:['openrouter','flant'],features:{orchestrator:'on'}});
     const jev={mode:'apply',shadow_reviewed:true,allow_public_hint:true,difficulty_quantile:0.8,...overrides};
     writeFileSync(join(home,`${plan}.json`),JSON.stringify({cwd,intent:'research',ambiguous:true,public_hint:'inspect',
       request:'private',bounds:'wt',stop:'definition',files:{wt:'example'},jev,risk_review}));
@@ -633,6 +640,11 @@ test('reviewed Jev quantile raises only the child tier; other classifiers and in
     const {routing}=JSON.parse(readFileSync(join(home,`${plan}.run.json`),'utf8'));
     return {routing,model:details.last_model.model};
   }
+  const implicit=await check('implicit',{mode:undefined,difficulty_quantile:undefined,shadow_reviewed:undefined});
+  assert.equal(implicit.routing.fallback,'shadow');
+  assert.deepEqual(implicit.routing.ordinal,{level:4,quantile:0.8,eligible:true});
+  assert.equal(implicit.routing.difficulty,undefined);
+  assert.equal(implicit.model,'managed-mock/regular');
   const shadow=await check('preview',{mode:'shadow'});
   assert.equal(shadow.model,'managed-mock/regular');
   assert.equal(shadow.routing.proposed_difficulty,3);
@@ -643,13 +655,17 @@ test('reviewed Jev quantile raises only the child tier; other classifiers and in
   assert.equal(ctx.model.id,'fake');
   confidence=0.4;
   assert.equal((await check('uncertain')).model,'managed-mock/regular');
-  confidence=1; invalid=true;
+  confidence=1; blockerConfidence=0.4;
+  assert.equal((await check('weak_blocker')).model,'managed-mock/regular');
+  blockerConfidence=1; invalid=true;
   assert.equal((await check('malformed')).routing.fallback,'invalid_response');
   invalid=false; id='other';
   const other=await check('other');
-  assert.equal(other.routing.ordinal.eligible,false);
+  assert.equal(other.routing.fallback,'request_failed');
+  assert.equal(other.routing.ordinal,undefined);
   assert.equal(other.model,'managed-mock/regular');
+  id='~typesafe/jev-latest';
   assert.equal((await check('risk',{},true)).model,'managed-mock/expert');
   assert.equal((await check('conflict',{rate_difficulty:true})).routing.fallback,'invalid_quantile_policy');
-  assert.deepEqual(bodies,Array(7).fill({public_hint:'inspect'}));
+  assert.deepEqual(bodies,Array(8).fill({public_hint:'inspect'}));
 });

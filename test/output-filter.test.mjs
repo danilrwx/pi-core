@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -15,6 +15,7 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   t.after(() => {
     if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prior;
+    rmSync(dir, {recursive:true, force:true});
   });
   assert.equal(settings.configPath(), join(dir,'classifier.json'));
   writeFileSync(settings.configPath(), JSON.stringify({order:['demo'],features:{output:'off'}}), {flag:'wx'});
@@ -103,13 +104,13 @@ for (const [command, kind, example] of [
   });
 }
 
-test('single-category cloud prompts use counts only, local and mixed retain existing inputs', () => {
+test('Jev receives only counts and fixed questions for single and mixed categories', () => {
   const plan = candidate(rows(i => `✔ private test ${i} (21ms)`),'node --test');
-  const cloud = plan.request(false);
-  assert.deepEqual(cloud.state,{lines:60,eligible:58});
-  assert.deepEqual(Object.keys(cloud.questions),['tests']);
-  assert.doesNotMatch(JSON.stringify(cloud),/private/);
-  assert.deepEqual(plan.request(true),{state:plan.state,questions:plan.questions});
+  const request = plan.request();
+  assert.deepEqual(request.state,{lines:60,eligible:58});
+  assert.deepEqual(Object.keys(request.questions),['tests']);
   const mixed = candidate(rows(i => `   Compiling private-${i} v1.0.0`)+'\n'+rows(i => `test private_${i} ... ok`),'cargo test');
-  assert.deepEqual(mixed.request(false),mixed.request(true));
+  assert.deepEqual(mixed.request(),{state:mixed.state,questions:mixed.questions});
+  assert.ok(Object.values(mixed.request().state).every(Number.isSafeInteger));
+  assert.doesNotMatch(JSON.stringify([request, mixed.request()]),/private|cargo test/);
 });

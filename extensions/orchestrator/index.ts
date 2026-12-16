@@ -1,6 +1,6 @@
 import type { Catalog } from "../../flow/ladder.ts";
 import { efforts, type Effort } from '../../flow/types.ts';
-import { classifyRoute } from './cascade.ts';
+import { isRouteRequest } from '../../flow/routing.ts';
 import { classify } from '../lib/classifier.ts';
 import { preview, classifierConfig, featureConfig } from '../lib/classifier-config.ts';
 import { applied } from '../lib/classifier-stats.ts';
@@ -45,19 +45,15 @@ async function controller(path: string, ctx: ExtensionContext, input: object, pr
     child.once('close', code => code === 0 ? resolve(Buffer.concat(chunks).toString('utf8')) : fail());
     child.once('message', async (message: unknown) => {
       if (!message || typeof message !== 'object' || !('classify' in message)) return;
-      if (limits?.mode === 'off') {
+      if (limits?.mode === 'off' || !isRouteRequest(message.classify)) {
         if (child.connected) child.send({ failed: true }, () => {});
         return;
       }
       const timeout = AbortSignal.timeout(feature.timeoutMs);
       let reply: object = { failed: true };
       try {
-        const request = message.classify as Parameters<typeof classify>[1];
         const deadline = AbortSignal.any([timeout, ...[signal, ctx.signal].filter((s): s is AbortSignal => !!s)]);
-        const floor = 'escalationFloor' in message ? message.escalationFloor : undefined;
-        const {key, result} = typeof floor === 'number' && limits?.mode === 'on'
-          ? await classifyRoute(ctx, request, deadline, floor)
-          : await classify(ctx, request, deadline, 'orchestrator');
+        const {key, result} = await classify(ctx, message.classify, deadline, 'orchestrator');
         child.once('message', (ack: unknown) => {
           if (ack && typeof ack === 'object' && 'applied' in ack && ack.applied === true) applied('orchestrator');
         });

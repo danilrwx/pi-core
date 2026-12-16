@@ -41,22 +41,22 @@ function fixture(t: TestContext) {
     else process.env.PI_CODING_AGENT_DIR = prior;
     rmSync(dir, { recursive: true, force: true });
   });
-  const configure = (mode: string, order = ['local', 'demo']) => {
+  const configure = (mode: string, order = ['demo']) => {
     const options = { mode, order };
-    writeFileSync(join(dir, 'classifier.json'), JSON.stringify({ order: ['local'], features: { output: options, background: options } }));
+    writeFileSync(join(dir, 'classifier.json'), JSON.stringify({ order: ['demo'], features: { output: options, background: options } }));
   };
   const notices: string[] = [], sent: string[][] = [], previews: string[] = [], calls: string[] = [];
   let progress = 0;
   const ctx = {
     ui: { notify: (text: string) => notices.push(text) },
     modelRegistry: {
-      getModelsOfType(_kind, provider) { calls.push(provider); return [{ provider, id: 'jev-demo' }]; },
+      getModelsOfType(_kind, provider) { calls.push(provider); return provider === 'missing' ? [] : [{ provider, id: 'jev-demo' }]; },
       getProviderAuthStatus: () => ({ configured: true }),
       async classify(_model, request) {
         calls.push('classify');
         return { stopReason: 'stop', answers: request.questions.wakeup
-          ? { wakeup: { type: 'choice', choice: 'attention', confidence: 1 } }
-          : { duplicates: { type: 'bool', probability: 0 } } };
+          ? { wakeup: { type: 'choice', choice: request.state.progress ? 'progress' : 'collect', confidence: 1 } }
+          : Object.fromEntries(Object.keys(request.questions).map(k => [k, { type: 'bool', probability: 1 }])) };
       },
     },
   };
@@ -72,34 +72,33 @@ function fixture(t: TestContext) {
 const repeated = (n: number) => Array(n).fill('worker ' + 'x'.repeat(160)).join('\n');
 const stats = (feature: string) => classifierStats().find(row => row.feature === feature)!;
 
-test('local-first auto previews once per policy, then acts without provider discovery', async t => {
+test('auto previews once, then applies Jev decisions', async t => {
   const f = fixture(t);
   f.configure('auto');
   const text = repeated(7);
   assert.equal(await f.output(text), undefined);
-  assert.match(f.notices[0], /rules\/local: would omit/);
+  assert.match(f.notices[0], /demo\/jev-demo: would omit/);
   assert.ok(hasSample('output', policyKey('output')));
   assert.match((await f.output(text)).structuredContent.output, /5 identical lines omitted/);
   f.push(['heartbeat']);
+  await tick();
   assert.ok(hasSample('background', policyKey('background')));
   assert.deepEqual(f.previews, ['collect']);
   f.push(['still running', 'keepalive']);
+  await tick();
   f.push(['heartbeat', 'progress: 99.9%']);
+  await tick();
   assert.deepEqual(f.sent, [['heartbeat']]);
   assert.equal(f.progress(), 1);
   assert.match(f.monitor.takeSummary(), /2 earlier/);
   for (const feature of ['output', 'background']) {
-    assert.equal(stats(feature).model, 'rules/local');
-    assert.equal(stats(feature).cost, 0);
+    assert.equal(stats(feature).model, 'demo/jev-demo');
+    assert.equal(stats(feature).cost, undefined);
     assert.equal(stats(feature).calls, stats(feature).applied + 1);
   }
   assert.equal(stats('background').avoidedWakeups, 2);
   assert.ok(stats('output').savedChars > 0);
-  f.configure('auto', ['local']);
-  assert.equal(await f.output(text), undefined);
-  f.push(['1%']);
-  assert.deepEqual(f.previews, ['collect', 'progress']);
-  assert.deepEqual(f.calls, []);
+  assert.equal(f.calls.filter(c => c === 'classify').length, 5);
 });
 
 test('off and shadow do not alter results; on preserves excluded output and bypass batches', async t => {
@@ -112,7 +111,7 @@ test('off and shadow do not alter results; on preserves excluded output and bypa
   f.configure('shadow');
   for (let i = 0; i < 2; i++) {
     assert.equal(await f.output(repeated(7)), undefined);
-    f.push(['16%']);
+    f.push(['16%']); await tick();
   }
   assert.equal(f.notices.length, 2);
   assert.deepEqual(f.previews, ['progress', 'progress']);
@@ -131,15 +130,15 @@ test('off and shadow do not alter results; on preserves excluded output and bypa
   f.push(Array(41).fill('heartbeat'));
   assert.equal(f.sent.length, 7);
   assert.equal(f.progress(), 0);
-  assert.deepEqual(f.calls, []);
+  assert.equal(f.calls.filter(c => c === 'classify').length, 5);
 });
 
-test('an explicit cloud-first feature route still uses the provider instead of the rules', async t => {
+test('missing Jev preserves output and wakes the agent', async t => {
   const f = fixture(t);
-  f.configure('on', ['demo', 'local']);
+  f.configure('on', ['missing']);
   assert.equal(await f.output(repeated(7)), undefined);
   f.push(['heartbeat']);
   await tick();
   assert.deepEqual(f.sent, [['heartbeat']]);
-  assert.equal(f.calls.filter(call => call === 'classify').length, 2);
+  assert.equal(f.calls.filter(call => call === 'classify').length, 0);
 });

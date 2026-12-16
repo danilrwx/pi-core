@@ -42,7 +42,7 @@ test("memory extension recalls relevant notes into a prompt section and drops it
   const prior = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; });
-  await writeFile(join(dir,'classifier.json'), JSON.stringify({order:['local'],memory:false}));
+  await writeFile(join(dir,'classifier.json'), JSON.stringify({order:['openrouter'],memory:false}));
   const previous = process.env.PI_MEMORY_DIR;
   process.env.PI_MEMORY_DIR = dir;
   try {

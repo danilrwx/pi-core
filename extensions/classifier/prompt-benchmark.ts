@@ -8,7 +8,7 @@ import { validation } from './task-cases.ts';
 import { intent } from './task-benchmark.ts';
 import { blockerCases, blockerQuestions } from './blocker-cases.ts';
 
-// Frozen after Julia-1 development probes. Never include a label, plan or chat history in state.
+// Never include a label, plan or chat history in state.
 const ru = {type:'choice' as const, instructions:'Что просит сделать пользователь?', criteria:{
   discussion:'Объяснить понятие', research:'Изучить код, найти причину или сделать ревью',
   change:'Внести изменения, добавить функцию или исправить ошибку', verify:'Запустить проверки или тесты',
@@ -59,14 +59,12 @@ export async function benchmarkPrompts(ctx: ExtensionContext, args: string, time
   if (extra || !Number.isSafeInteger(first) || first < 1 || first > samples.length)
     return ctx.ui.notify(`Use benchmark ${suite} [PROVIDER [FIRST]] with a one-based task number.`, 'warning');
   const cases = samples.slice(first-1);
-  const local = !provider || provider === 'local';
-  const target = classifiers(ctx,undefined,local ? 'local' : provider)[0];
-  if (!target || (local ? !target.local : !/(?:^|\/)jev(?:-|$)/.test(target.model.id)))
-    return ctx.ui.notify('Choose the managed local classifier or a registered Jev model.', 'warning');
+  const target = classifiers(ctx,undefined,provider || undefined)[0];
+  if (!target) return ctx.ui.notify('Choose an available Jev model.', 'warning');
   if (samples.length !== (sweep ? 300 : battery ? 40 : 260) || samples.some(c=>Buffer.byteLength(JSON.stringify(c.request))>4096))
     return ctx.ui.notify('Synthetic request budget exceeded.', 'error');
-  if (!local && (!ctx.hasUI || !await ctx.ui.confirm(sweep ? 'Compare difficulty quantiles?' : battery ? 'Compare step battery?' : 'Compare routing prompts?',
-    `Send ${cases.length} synthetic requests to ${target.key} starting at ${first}? Provider charges may apply.`))) return;
+  if (!ctx.hasUI || !await ctx.ui.confirm(sweep ? 'Compare difficulty quantiles?' : battery ? 'Compare step battery?' : 'Compare routing prompts?',
+    `Send ${cases.length} synthetic requests to ${target.key} starting at ${first}? Provider charges may apply.`)) return;
   const rows: Row[] = [];
   const ratings: QuantileRow[] = [];
   const steps: Parameters<typeof batteryReport>[0] = [];
@@ -75,7 +73,7 @@ export async function benchmarkPrompts(ctx: ExtensionContext, args: string, time
   try {
     for (const sample of cases) {
       ctx.signal?.throwIfAborted();
-      const deadline = AbortSignal.timeout(local && !battery ? timeoutMs : Math.max(timeoutMs,15000));
+      const deadline = AbortSignal.timeout(Math.max(timeoutMs,15000));
       const signal = ctx.signal ? AbortSignal.any([ctx.signal,deadline]) : deadline;
       attempts++;
       const {result} = await probeClassifier(ctx,structuredClone(sample.request),signal,target);

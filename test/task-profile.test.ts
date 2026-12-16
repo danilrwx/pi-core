@@ -3,7 +3,7 @@ import test from 'node:test';
 import { taskProfile, levels } from '../flow/task-profile.ts';
 import { assess } from '../flow/complexity.ts';
 import { development, validation } from '../extensions/classifier/task-cases.ts';
-import { taskScores, operationsReport } from '../extensions/classifier/task-benchmark.ts';
+import { taskScores, taskReport } from '../extensions/classifier/task-benchmark.ts';
 
 test('bilingual planning labels never inspect the contents of files', () => {
   for (const [q,kind] of [
@@ -30,7 +30,7 @@ test('profile is advisory unless explicitly reviewed; applied scores never demot
   assert.equal(assess({plan,files:{},attempt:2},'executor').difficulty,3);
 });
 
-test('benchmark sets are disjoint, report under-routing separately and use the real rule gates', () => {
+test('offline task report separates development and validation and reports under-routing', () => {
   const all = [...development,...validation];
   assert.equal(development.length,100);
   assert.equal(validation.length,200);
@@ -40,5 +40,8 @@ test('benchmark sets are disjoint, report under-routing separately and use the r
   assert.equal(scores.expert,40);
   assert.ok(scores.missed <= scores.expert);
   assert.ok(scores.proposed > scores.baseline);
-  assert.match(operationsReport(), /output: 20\/20.*background: 20\/20/s);
+  const report = taskReport();
+  assert.match(report, /offline synthetic replay · no child or provider calls/);
+  assert.match(report, /development \(100\).*validation \(200\)/s);
+  assert.ok(report.includes(`expert under-routed ${scores.missed}/${scores.expert}`));
 });

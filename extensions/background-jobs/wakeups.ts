@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { classify } from "../lib/classifier.ts";
-import { featureConfig, policyKey, preview as isPreview } from "../lib/classifier-config.ts";
-import { applied, measured, observed } from "../lib/classifier-stats.ts";
+import { featureConfig, preview as isPreview } from "../lib/classifier-config.ts";
+import { applied } from "../lib/classifier-stats.ts";
 import { routineChoice } from "../lib/routine-rules.ts";
 
 // A command that already selects events is a watch, not a stream of routine updates.
@@ -51,7 +51,7 @@ export function monitorWakeups(
   function push(ctx: ExtensionContext | undefined, lines: string[], dropped: number) {
     pending?.();
     const state = ctx && counts(lines, dropped);
-    if (!ctx || !state) return send(lines, dropped);
+    if (!ctx || !state || routineChoice(state) === "attention") return send(lines, dropped);
     const config = featureConfig("background");
     if (config.mode === "off") return send(lines, dropped);
     const shadow = isPreview("background", config.mode);
@@ -63,14 +63,6 @@ export function monitorWakeups(
       else if (choice !== "ignore") return send(lines, dropped);
       applied("background", { avoidedWakeups: 1 });
     };
-    if (config.order[0] === "local") {
-      const start = performance.now();
-      const choice = routineChoice(state);
-      measured("background", "rules/local", performance.now() - start, true, 0);
-      if (!shadow) return apply(choice);
-      observed("background", policyKey("background"));
-      return preview(choice);
-    }
 
     const controller = new AbortController();
     const finish = (choice = "attention") => {

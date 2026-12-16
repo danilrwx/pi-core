@@ -8,8 +8,8 @@ import { DecisionCache, decisionKey, normalizeQuery } from "./cache.js";
 import { migrationPreview } from "./migration.js";
 import { recordFeedback, recordRecall, usageReport } from "./usage.js";
 import { rankRules } from "./triggers.js";
-import { preview, policyKey, featureConfig, type Mode } from "../lib/classifier-config.ts";
-import { applied, observed, measured } from "../lib/classifier-stats.ts";
+import { preview, featureConfig, type Mode } from "../lib/classifier-config.ts";
+import { applied } from "../lib/classifier-stats.ts";
 import { classifierError } from '../lib/classifier.ts';
 import { CANDIDATE_LIMIT, classifyMemories, JEV_POLICY, memoryKey, RECALL_LIMIT, resolveJev, reviewMemories } from "./jev.js";
 
@@ -76,39 +76,21 @@ export default function memory(pi: ExtensionAPI) {
     const current = mode(config);
     const ordinary = searchMemories(all.filter(m => !m.trigger), prompt, CANDIDATE_LIMIT);
     const fallback = ordinary.slice(0, RECALL_LIMIT);
-    if (current === "off" || context.signal?.aborted || looksLikeSecret(prompt)) return fallback;
-    const start = performance.now();
-    const rules = rankRules(all,prompt).filter(r => !looksLikeSecret(r.note.trigger!));
-    const localFirst = config.order[0] === "local";
-    const direct = localFirst ? rules.filter(r => r.strong).slice(0,RECALL_LIMIT).map(r => r.note) : [];
+    if (current === "off" || !config.order.length || context.signal?.aborted || looksLikeSecret(prompt)) return fallback;
+    const rules = rankRules(all, prompt).map(r => r.note).filter(note => !looksLikeSecret(note.trigger!));
+    const candidates = [...rules, ...ordinary].slice(0, CANDIDATE_LIMIT);
+    if (!candidates.length) return fallback;
     const shadow = preview('memory', current);
-    if (direct.length) {
-      measured("memory", "rules/local", performance.now()-start, true, 0);
-      if (shadow) observed("memory", policyKey("memory"));
-    }
-    function finish(hits:Memory[], model?:string) {
-      const notes = [...direct,...hits].slice(0,RECALL_LIMIT);
-      if (shadow) {
-        if (model) reviewedModel = model;
-        context.ui.notify(`Memory shadow: would recall ${notes.map(memoryKey).join(", ") || "no notes"}. Using keyword results.`, "info");
-        return fallback;
-      }
-      applied("memory");
-      return notes;
-    }
-    const pending = rules.filter(r => !localFirst || !r.strong).map(r => r.note);
-    const candidates = [...pending,...ordinary].slice(0,CANDIDATE_LIMIT);
-    if (!candidates.length || direct.length === RECALL_LIMIT) return direct.length ? finish([]) : fallback;
     const resolved = resolveJev(context);
     if (!resolved) {
       classifierError(context, 'No memory classifier available; using keyword search');
-      return direct.length ? finish(fallback) : fallback;
+      return fallback;
     }
     const candidatesHash = createHash("sha256")
       .update(JSON.stringify(candidates.map(m => [memoryKey(m), m.trigger, m.description, m.type, m.tags, m.updatedAt])))
       .digest("hex");
     const cacheKey = (model: string) => decisionKey({
-      model, policy: JEV_POLICY + ":" + config.threshold, query: pending.length ? prompt : normalizeQuery(prompt), candidatesHash,
+      model, policy: JEV_POLICY + ":" + config.threshold, query: rules.length ? prompt : normalizeQuery(prompt), candidatesHash,
     });
     const cached = await cache.get(cacheKey(resolved.key));
     if (context.signal?.aborted || current !== mode() || JSON.stringify(config) !== lastConfig) return fallback;
@@ -119,15 +101,21 @@ export default function memory(pi: ExtensionAPI) {
       const result = await classifyMemories(context, prompt, candidates, config);
       stats.lastUsage = result.usage;
       stats.lastModel = result.model;
-      if (result.error) { stats.errors++; return direct.length && !context.signal?.aborted && current === mode() ? finish(fallback) : fallback; }
+      if (result.error) { stats.errors++; return fallback; }
       stats.calls++;
       selected = result.selected;
       await cache.set(cacheKey(result.model), selected, result.usage).catch(() => {});
     }
-    if (context.signal?.aborted || current !== mode()) return fallback;
+    if (context.signal?.aborted || current !== mode() || JSON.stringify(config) !== lastConfig) return fallback;
     const byId = new Map(candidates.map(memory => [memoryKey(memory), memory]));
     const hits = selected.slice(0, RECALL_LIMIT).map(entry => byId.get(entry.id)).filter((m): m is Memory => !!m);
-    return finish(hits,resolved.key);
+    if (shadow) {
+      reviewedModel = resolved.key;
+      context.ui.notify(`Memory shadow: would recall ${hits.map(memoryKey).join(", ") || "no notes"}. Using keyword results.`, "info");
+      return fallback;
+    }
+    applied("memory");
+    return hits;
   }
   async function search(cwd: string, query: string, scope: ScopeArg, limit = 8): Promise<Memory[]> {
     const memories = await loadAll(cwd);
@@ -307,7 +295,7 @@ export default function memory(pi: ExtensionAPI) {
               if (value === "on" && current !== "on" && config.mode !== "on" && reviewedModel !== resolved.key) {
                 return context.ui.notify("Run /memory jev shadow and review a successful recall first.", "warning");
               }
-              if (current === "off" && config.mode === "off" && config.order.some(item => item !== "local") &&
+              if (current === "off" && config.mode === "off" &&
                   !await context.ui.confirm("Enable memory classification for this session?",
                     `Prompts and note summaries may be sent to ${config.order.join(" → ")}.`)) return;
             }

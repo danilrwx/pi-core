@@ -191,16 +191,24 @@ test('conditional notes round-trip, distinguish conditions, and never leak a les
   assert.doesNotMatch(JSON.stringify(f.requests),/private/i);
 });
 
-test('local direct matches preview before injection and do not require a classifier or external provider',async t=>{
+test('strong rules need authorized Jev approval and a successful preview before automatic injection',async t=>{
   const f = await fixture(t,'off');
-  await writeFile(join(process.env.PI_CODING_AGENT_DIR,'classifier.json'),JSON.stringify({order:['local','demo'],features:{memory:{mode:'auto',order:['local','demo']}}}));
+  await writeFile(join(process.env.PI_CODING_AGENT_DIR,'classifier.json'),JSON.stringify({order:['demo'],features:{memory:'auto'}}));
   await f.command('rule При сборке пакета => Использовать pnpm');
   assert.match(f.notices.at(-1),/Saved/);
+  assert.equal(await f.recall('При сборке пакета'),undefined);
+  assert.equal(f.requests.length,0);
+  await f.configure('auto');
+  f.answer = relevance(() => 0.99);
   assert.equal(await f.recall('При сборке пакета'),undefined);
   assert.match(f.notices.at(-1),/shadow/);
   assert.match(await f.recall('При сборке пакета'),/Использовать pnpm/);
   assert.equal(await f.recall('pnpm'),undefined);
-  assert.equal(f.requests.length,0);
+  assert.equal(f.requests.length,1);
+  assert.doesNotMatch(JSON.stringify(f.requests),/pnpm/);
+  f.answer = relevance(() => 0.01);
+  assert.equal(await f.recall('При сборке пакета библиотеки'),undefined);
+  assert.equal(f.requests.length,2);
   await f.command('rule incomplete =>');
   await f.command('rule a condition => token=123456789012345');
   assert.equal((await f.tool({action:'add',lesson:'no condition'})).isError,true);

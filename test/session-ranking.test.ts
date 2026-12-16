@@ -187,17 +187,18 @@ test('standalone identifiers are local, exact, and do not bypass redaction', () 
   assert.doesNotMatch(selected, /callbacks|tooloutput/);
 });
 
-test('a confident distractor cannot evict the best lexical match from excerpts', () => {
+test('a lexical match outside approved excerpts and their neighbors cannot bypass Jev', () => {
   const plan = retrievalPlan(branch, 'Какой срок хранения журналов мы согласовали?')!;
   const answers = Object.fromEntries(Object.keys(plan.request.questions).map(id =>
     [id, { type: 'bool' as const, probability: id === 'c4' ? 0.99 : 0.01 }]));
-  const excerpt = plan.select(answers, 0.8, true)!;
-  assert.match(excerpt, /до месяца/);
+  const excerpt = plan.select(answers, 0.8)!;
+  assert.doesNotMatch(excerpt, /до месяца/);
+  assert.equal(excerpt.match(/\[Block \d+\]/g)?.length, 3);
   assert.ok(excerpt.length < branch.join('\n\n').length);
-  assert.equal(plan.select(answers, 1, true), undefined);
+  assert.equal(plan.select(answers, 1), undefined);
   const tentative = retrievalPlan(branch.map(line => line.replace('до месяца', 'до месяца предварительно')),
     'Какой срок хранения журналов мы согласовали?')!;
-  assert.doesNotMatch(tentative.select(answers, 0.8, true)!, /до месяца/);
+  assert.doesNotMatch(tentative.select(answers, 0.8)!, /до месяца/);
 });
 
 test('stopwords alone and sensitive-only questions keep full context', () => {

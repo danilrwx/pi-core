@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test as nodeTest, type TestContext } from 'node:test';
-import { route } from './routing.ts';
+import { isRouteRequest, route, routeQuestions } from './routing.ts';
 
 const plan = { intent: 'discussion', ambiguous: true, public_hint: 'Public question', task: 'private' };
 const apply = { mode: 'apply', allow_public_hint: true, shadow_reviewed: true };
@@ -11,7 +11,7 @@ interface Answers { intent: Choice; blocker: Choice; difficulty?: { type: string
 
 function setup(t: TestContext) {
   const env = process.env;
-  process.env = { JEV_API_KEY: 'secret', JEV_MODEL:'demo', JEV_URL:'https://demo.invalid/decisions' };
+  process.env = { JEV_API_KEY: 'secret', JEV_MODEL:'~typesafe/jev-latest', JEV_URL:'https://demo.invalid/decisions' };
   t.after(() => { process.env = env; });
   const data: { answers: Answers; usage: Record<string, unknown> } = {
     answers: {
@@ -35,7 +35,8 @@ function test(name: string, run: (fixture: ReturnType<typeof setup>) => Promise<
 
 test('requires explicit trusted consent, eligibility, valid hint and environment key', async t => {
   for (const [input, policy, expected] of [
-    [plan, {}, 'disabled'], [plan, { ...apply, mode: 'off' }, 'disabled'],
+    [plan, {}, 'disabled'], [plan, { allow_public_hint: true }, 'disabled'],
+    [plan, { ...apply, mode: 'off' }, 'disabled'],
     [{ ...plan, ...apply }, { mode: 'shadow' }, 'no_consent'],
     [plan, { ...apply, allow_public_hint: 1 }, 'no_consent'],
     [{ ...plan, ambiguous: 'true' }, apply, 'not_eligible'],
@@ -50,6 +51,8 @@ test('requires explicit trusted consent, eligibility, valid hint and environment
     assert.equal(intent, 'discussion');
     assert.equal(log.fallback, expected);
   }
+  process.env.JEV_MODEL = 'group/another-judge';
+  assert.equal((await route(plan, apply))[1].fallback, 'invalid_model');
   delete process.env.JEV_API_KEY;
   const untrusted = { ...apply, api_key: 'untrusted' };
   const [, log] = await route(plan, untrusted);
@@ -71,6 +74,7 @@ test('shadow sends only public hint and logs safe fields', async t => {
   assert.equal(url, 'https://demo.invalid/decisions');
   assert.equal(options.method, 'POST');
   assert.equal(options.redirect, 'error');
+  assert.equal(JSON.parse(body).model, '~typesafe/jev-latest');
   assert.equal(JSON.parse(body).state, plan.public_hint);
   assert.ok(!body.includes('private'));
 });
@@ -168,25 +172,73 @@ test('difficulty shares the single authorized call and cannot apply in shadow', 
   assert.equal((await route(plan, {...apply, rate_difficulty:true}))[1].difficulty, null);
 });
 
-nodeTest('only reviewed apply with separate escalation consent can authorize a second opinion over IPC', async t => {
+nodeTest('IPC accepts only bounded public hints and fixed routing questions', () => {
+  const state = {public_hint:plan.public_hint};
+  const questions = routeQuestions(false);
+  for (const set of [questions, routeQuestions(true), routeQuestions(false,true)]) {
+    assert.ok(isRouteRequest({state, questions:set}));
+  }
+  for (const request of [null, {state, questions, images:[]}, {state:{...state,private:'secret'},questions},
+    {state:{public_hint:' '},questions}, {state:{public_hint:'x'.repeat(2001)},questions},
+    {state,questions:routeQuestions(true,true)}, {state,questions:{...questions,intent:{...questions.intent,instructions:'altered'}}}]) {
+    assert.equal(isRouteRequest(request),false);
+  }
+});
+
+nodeTest('Pi defaults only consenting ambiguous hints to a shadow Q80 request', async t => {
   const descriptor = Object.getOwnPropertyDescriptor(process,'send');
   t.after(() => {
     if (descriptor) Object.defineProperty(process,'send',descriptor);
     else Reflect.deleteProperty(process,'send');
   });
-  const messages: {escalationFloor?:number; classify:{state:object}}[] = [];
-  Object.defineProperty(process,'send',{configurable:true,value:(message:typeof messages[number]) => {
+  const messages: unknown[] = [];
+  Object.defineProperty(process,'send',{configurable:true,value:(message:unknown) => {
     messages.push(message);
-    queueMicrotask(() => process.emit('message',{answers:{intent:{choice:'research',confidence:1},blocker:{choice:'none',confidence:1}}},undefined));
+    queueMicrotask(() => process.emit('message',{classifier:'flant/jev',answers:{
+      ordinal:{type:'choice',choice:'easy',confidence:0.6,probabilities:{trivial:0,easy:0.6,medium:0.2,hard:0.2,expert:0}},
+      intent:{choice:'research',confidence:1},blocker:{choice:'user_decision',confidence:1},
+    }},undefined));
   }});
+  const consent = {allow_public_hint:true};
+  await route(plan,{});
+  await route(plan,{allow_public_hint:false});
+  await route(plan,{...consent,mode:'off'});
+  await route(plan,consent,{mode:'off',threshold:0.8,timeoutMs:1000});
+  await route({...plan,ambiguous:false},consent);
+  assert.equal(messages.length,0);
+  const [selected,audit] = await route(plan,consent);
+  assert.deepEqual(messages,[{classify:{state:{public_hint:plan.public_hint},questions:routeQuestions(false,true)}}]);
+  assert.equal(selected,'discussion');
+  assert.equal(audit.mode,'shadow');
+  assert.equal(audit.blocker,'none');
+  assert.equal(audit.proposed_blocker,'user_decision');
+  assert.equal(audit.proposed_difficulty,1.5);
+  assert.equal(audit.difficulty,undefined);
+});
+
+nodeTest('IPC sends one public request and never retries low intent or blocker confidence', async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(process,'send');
+  t.after(() => {
+    if (descriptor) Object.defineProperty(process,'send',descriptor);
+    else Reflect.deleteProperty(process,'send');
+  });
+  const messages: unknown[] = [];
   const limits = {mode:'on' as const,threshold:0.85,timeoutMs:1000};
-  const consent = {...apply,allow_escalation:true};
-  await route(plan,apply,limits);
-  await route(plan,{...consent,shadow_reviewed:false},limits);
-  await route(plan,consent,{...limits,mode:'shadow'});
-  await route(plan,consent,limits);
-  await route(plan,{...consent,confidence_floor:0.95},limits);
-  await route({...plan,ambiguous:false},consent,limits);
-  assert.deepEqual(messages.map(m => m.escalationFloor),[undefined,undefined,undefined,0.85,0.95]);
-  for (const m of messages) assert.deepEqual(m.classify.state,{public_hint:plan.public_hint});
+  let intent = 0.8, blocker = 1;
+  Object.defineProperty(process,'send',{configurable:true,value:(message:unknown) => {
+    messages.push(message);
+    queueMicrotask(() => process.emit('message',{answers:{intent:{choice:'research',confidence:intent},
+      blocker:{choice:'user_decision',confidence:blocker}}},undefined));
+  }});
+  await route(plan,{...apply,allow_public_hint:false},limits);
+  await route({...plan,ambiguous:false},apply,limits);
+  await route(plan,apply,{...limits,mode:'off'});
+  assert.equal(messages.length,0);
+  for ([intent,blocker] of [[0.8,1],[1,0.8]]) {
+    const [selected,audit] = await route(plan,apply,limits);
+    assert.equal(selected,'discussion');
+    assert.equal(audit.fallback,'low_confidence');
+    assert.equal(audit.blocker,'none');
+  }
+  assert.deepEqual(messages,Array(2).fill({classify:{state:{public_hint:plan.public_hint},questions:routeQuestions(false)}}));
 });

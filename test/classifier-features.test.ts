@@ -1,5 +1,3 @@
-import { localSkillRequest, shortlist, skillDecision } from '../extensions/classifier/skill-match.ts';
-import { skillCases } from '../extensions/classifier/skill-cases.ts';
 import { strict as assert } from 'node:assert';
 import { mkdtempSync,writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,7 +20,7 @@ function isolate(t:TestContext) {
 test('feature overrides are independent, private by default and fail closed', async t => {
   isolate(t);
   await saveClassifier({order:['demo'],threshold:0.72,outputFilter:'shadow', features:{memory:'shadow',sessions:'shadow',background:{mode:'off',threshold:0.93,timeoutMs:350,order:['other']}}});
-  for (const name of ['sessions','memory','skills'] as const) assert.deepEqual(featureConfig(name).order,['local']);
+  for (const name of ['sessions','memory','skills'] as const) assert.deepEqual(featureConfig(name).order,[]);
   await setFeatureMode('background','shadow');
   assert.deepEqual(featureConfig('background'),{mode:'shadow',order:['other'],threshold:0.93,timeoutMs:350});
   assert.deepEqual(featureConfig('output'),{mode:'shadow',order:['demo'],threshold:0.72,timeoutMs:2500});
@@ -109,15 +107,15 @@ test('automatic LSP grouping preserves every location and sends only counts', as
   assert.equal(await groupDiagnostics(ctx,lines),lines.join('\n'));
 });
 
-test('automatic defaults keep private consumers local and honor explicit opt-outs',async t=>{
+test('automatic defaults skip unauthorized private consumers and honor explicit opt-outs',async t=>{
   isolate(t);
-  for (const name of ['output','memory','background','sessions','skills','orchestrator'] as const) {
+  for (const name of ['output','background','orchestrator'] as const) {
     assert.equal(featureConfig(name).mode,'auto');
   }
   await saveClassifier({order:['demo'],memory:false,outputFilter:'off',features:{background:'off'}});
   for (const name of ['memory','output','background'] as const) assert.equal(featureConfig(name).mode,'off');
   await saveClassifier({order:['demo']});
-  for (const name of ['memory','skills','sessions'] as const) assert.deepEqual(featureConfig(name).order,['local']);
+  for (const name of ['memory','skills','sessions'] as const) assert.deepEqual(featureConfig(name).order,[]);
   for (const name of ['output','background'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
   writeFileSync(configPath(),'{');
   assert.equal(featureConfig('output').mode,'off');
@@ -156,108 +154,51 @@ test('validation pins one call per cloud example; no calibration retries or labe
   assert.match(notes.at(-1)!,/FP 0 · FN 12/);
 });
 
-test('local-first skill prefilter rejects weak overlaps without loading a model or fallback', async t => {
-  isolate(t);
-  await saveClassifier({order:['local','demo'],features:{skills:{order:['local','demo'],mode:'auto'}}});
-  let hook:any;
-  register({on:(name:string,fn:unknown)=>{ if (name==='before_agent_start') hook=fn; },registerCommand(){},
-    getCommands:()=>[{source:'skill',name:'skill:tracing',description:'Debug network latency in logs'}]} as any);
-  let lookups=0;
-  const ctx={modelRegistry:{getModelsOfType:()=>{lookups++;return [];}}};
-  for (const prompt of ['network network','network logs','logs','unrelated']) {
-    await hook({messageType:'user',prompt,systemPromptOptions:{skills:[{name:'tracing'}],sections:{}}},ctx);
-  }
-  assert.equal(lookups,0);
-});
-
-test('strong RU and EN matches preview before suggesting; manual, hidden and explicit skills stay out',async t=>{
-  isolate(t);
-  await saveClassifier({order:['local'],features:{skills:'auto'}});
-  let hook:any;
-  const notices:string[] = [];
-  register({on:(name:string,fn:unknown)=>{if(name==='before_agent_start')hook=fn;},registerCommand(){},
-    getCommands:()=>['web-search','github','agent-browser'].map(name=>({name:'skill:'+name,source:'skill'}))} as any);
-  const ctx={ui:{notify:(text:string)=>notices.push(text)}};
-  const run = async (prompt:string,skills:any[]|undefined) => {
-    const sections:Record<string,string> = {required:'keep'};
-    await hook({messageType:'user',prompt,systemPromptOptions:{skills,sections}},ctx);
-    assert.equal(sections.required,'keep');
-    return sections.skill_suggestions;
-  };
-  const query = 'Найди в интернете дату релиза';
-  const visible = [{name:'web-search'},{name:'github'}];
-  assert.equal(await run(query,undefined),undefined);
-  assert.equal(await run(query,[{name:'web-search',disableModelInvocation:true}]),undefined);
-  assert.equal(await run('Open a website and click submit',visible),undefined);
-  assert.equal(await run('use github for PR #9',visible),undefined);
-  assert.equal(await run('/skill:github PR #9',visible),undefined);
-  assert.equal(notices.length,0);
-  assert.equal(await run(query,visible),undefined);
-  assert.match(notices[0],/shadow.*skill:web-search/);
-  assert.match(await run('Use gh to check PR #9',visible),/skill:github/);
-  assert.equal(await run('Review a GitLab MR, not a PR',visible),undefined);
-});
-
-test('short technical terms, bounded local queries and valid choices only',()=>{
-  const skills = [{name:'skill:api-review',description:'API MR review for VM resources'}];
-  const candidates = shortlist(skills,'MR for API');
-  assert.equal(candidates.length,1);
-  assert.equal(candidates[0].strong,false);
-  assert.equal(shortlist(skills,'MR MR').length,0);
-  const request = localSkillRequest('x'.repeat(800),candidates,'choice');
-  assert.deepEqual(request.state,{query:'x'.repeat(640)});
-  const answer = (choice:string,confidence:number) => ({type:'choice' as const,choice,confidence,probabilities:{s0:1,none:0}});
-  assert.deepEqual(skillDecision(answer('s0',0.8),candidates,0.8),{name:skills[0].name,uncertain:false});
-  assert.deepEqual(skillDecision(answer('s0',0.5),candidates,0.8),{name:undefined,uncertain:true});
-  assert.deepEqual(skillDecision(answer('s0',0.2),candidates,0.8),{name:undefined,uncertain:false});
-  assert.equal(skillDecision(answer('none',1),candidates,0.8).name,undefined);
-  assert.throws(()=>skillDecision(answer('s9',1),candidates,0.8));
-  assert.throws(()=>skillDecision(answer('s0',NaN),candidates,0.8));
-  assert.equal(new Set(skillCases.map(([q])=>q)).size,99);
-  assert.equal(skillCases.filter(([,label])=>!label).length,30);
-});
-
-test('one exact classifier is shared across features; aliases never fall back or expand privacy consent',async t=>{
+test('all six features share the selected Jev; no private data without consent or fallback on a pin',async t=>{
   isolate(t);
   const {features}=await import('../extensions/lib/classifier-config.ts');
   const {classifiers}=await import('../extensions/lib/classifier.ts');
-  const jev={provider:'primary',id:'typesafe/jev-1.13'};
-  const flash={provider:'cpu',id:'SupersonicLabs/Julia-2-Flash'};
-  const registry=[{provider:'backup',id:'typesafe/jev-1.14'},jev,{provider:'cpu',id:'pplx-decider-flash-latest'}];
+  const registry=[{provider:'primary',id:'other'},{provider:'primary',id:'typesafe/jev-1.13'},{provider:'backup',id:'typesafe/jev-1.14'}];
   const messages:string[]=[],calls:string[]=[];
   const commands:any={};
   register({on(){},registerCommand:(n:string,c:unknown)=>commands[n]=c} as any);
   const ctx:any={ui:{notify:(text:string)=>messages.push(text)},modelRegistry:{
     getModelsOfType:(_:string,p?:string)=>registry.filter(m=>!p || p===m.provider),
     getProviderAuthStatus:()=>({configured:true}),
-    classify:async(m:typeof jev,_:unknown,opts:any)=>{calls.push(m.id);opts.onResponse({status:402});return {stopReason:'error'};},
+    classify:async(m:{id:string},_:unknown,opts:any)=>{calls.push(m.id);opts.onResponse({status:402});return {stopReason:'error'};},
   }};
   const run=(s:string)=>commands.classifier.handler(s,ctx);
-  await saveClassifier({order:['primary'],privateFallback:['primary'],features:{
-    output:{mode:'shadow',order:['local']},orchestrator:{mode:'auto',order:['local','backup']},
-  }});
+  await saveClassifier({order:['primary','backup'],features:{output:{mode:'auto',order:['backup']}}});
   await run('jev');
-  const pinned=classifierConfig();
-  assert.deepEqual(pinned?.order,['primary/typesafe/jev-1.13']);
-  for(const name of features) assert.deepEqual(classifiers(ctx,name).map(t=>t.key),pinned?.order);
-  await assert.rejects(classify(ctx,{state:{},questions:{}},AbortSignal.timeout(1000),'background'));
-  assert.deepEqual(calls,[jev.id]);
-  await run('feature output shadow backup');
-  await run('flash');
-  assert.match(messages.at(-1)!,/Julia-2 Flash.*unchanged/);
-  assert.deepEqual(classifierConfig(),pinned);
-  registry.push(flash);
-  await run('flash');
-  const id='cpu/SupersonicLabs/Julia-2-Flash';
-  assert.deepEqual(classifierConfig()?.order,[id]);
+  const pinned=classifierConfig()!;
+  assert.deepEqual(pinned.order,['primary/typesafe/jev-1.13']);
   for(const name of ['sessions','memory','skills'] as const) {
     assert.equal(featureConfig(name).mode,'off');
     assert.deepEqual(classifiers(ctx,name),[]);
-    await run(`feature ${name} shadow ${id}`);
   }
-  for(const name of features) assert.deepEqual(classifiers(ctx,name).map(t=>t.key),[id]);
-  registry.pop();
+  await saveClassifier({...pinned,privateFallback:['primary']});
+  for(const name of features) {
+    assert.equal(featureConfig(name).mode,'auto');
+    assert.deepEqual(classifiers(ctx,name).map(t=>t.key),pinned.order);
+  }
+  await assert.rejects(classify(ctx,{state:{},questions:{}},AbortSignal.timeout(1000),'background'));
+  assert.deepEqual(calls,['typesafe/jev-1.13']);
+  for (const bad of ['feature output shadow backup','local','flash','primary/other','llama.cpp/jev']) {
+    await run(bad);
+    assert.deepEqual(classifierConfig(),{...pinned,privateFallback:['primary']});
+  }
+  registry.splice(1,1);
   for(const name of features) assert.deepEqual(classifiers(ctx,name),[]);
-  await run('auto');
-  assert.deepEqual(featureConfig('output').order,['local']);
+});
+
+test('retired local-first profiles never silently start paid inference',async t=>{
+  isolate(t);
+  assert.deepEqual(classifierConfig()?.order,['openrouter','flant']);
+  for(const order of [['local'],['local','demo'],['demo/other'],['llama.cpp']]) {
+    writeFileSync(configPath(),JSON.stringify({order}));
+    assert.equal(classifierConfig(),undefined);
+    assert.equal(featureConfig('output').mode,'off');
+  }
+  writeFileSync(configPath(),JSON.stringify({order:['openrouter','flant','local']}));
+  assert.deepEqual(classifierConfig()?.order,['openrouter','flant']);
 });

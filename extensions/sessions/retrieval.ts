@@ -129,7 +129,7 @@ export function retrievalPlan(messages: string[], question: string) {
       criteria: { true: 'Relevant evidence', false: 'Unrelated or uncertain' },
     }])),
   };
-  function select(answers: Record<string, ClassifierAnswer>, threshold: number, managedLocal = false): string | undefined {
+  function select(answers: Record<string, ClassifierAnswer>, threshold: number): string | undefined {
     const selected: { index: number; probability: number }[] = [];
     for (const [i, candidate] of ranked.entries()) {
       const answer = answers?.[`c${i}`];
@@ -138,13 +138,8 @@ export function retrievalPlan(messages: string[], question: string) {
     }
     if (!selected.length) return;
     selected.sort((a, b) => b.probability - a.probability);
-    // A confident classifier can still discard the exact local match. Preserve
-    // one extra block at most, and only when excerpts were already approved.
+    // Only approved blocks and their immediate neighbors provide context.
     const keep = new Set<number>();
-    const best = ranked[0];
-    if (managedLocal && !/\b(?:unsettled|tentative|superseded|obsolete|undecided)\b|устарел|не решено|предварительн/iu.test(best.preview)) {
-      keep.add(best.index);
-    }
     for (const { index } of selected.slice(0, 2)) {
       for (const n of [index - 1, index, index + 1]) if (blocks[n]) keep.add(n);
     }

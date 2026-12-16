@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { preview, featureConfig } from "../lib/classifier-config.ts";
+import { preview, featureConfig, policyKey } from "../lib/classifier-config.ts";
 import { classify } from "../lib/classifier.ts";
 import { applied } from "../lib/classifier-stats.ts";
 import { previousSession } from "./previous.ts";
@@ -42,7 +42,8 @@ If the evidence is insufficient or the question requires exhaustive coverage, re
 async function excerpts(ctx: ExtensionContext, messages: Message[], question: string, fullLength: number, signal?: AbortSignal) {
 	try {
 		const config = featureConfig("sessions");
-		if (config.mode === "off" || signal?.aborted) return;
+		if (config.mode === "off" || !config.order.length || signal?.aborted) return;
+		const policy = policyKey("sessions");
 		const plan = retrievalPlan(messages.map(m => serializeConversation([m])), question);
 		if (!plan) return;
 		const shadow = preview('sessions', config.mode);
@@ -52,8 +53,8 @@ async function excerpts(ctx: ExtensionContext, messages: Message[], question: st
 			classify(ctx, plan.request, deadline, "sessions"),
 			new Promise<undefined>(resolve => deadline.addEventListener("abort", () => resolve(undefined), { once: true })),
 		]);
-		if (!response || deadline.aborted || featureConfig("sessions").mode !== config.mode) return;
-		const selected = plan.select(response.result.answers, config.threshold, response.managedLocal);
+		if (!response || deadline.aborted || policyKey("sessions") !== policy) return;
+		const selected = plan.select(response.result.answers, config.threshold);
 		const saved = selected ? fullLength - selected.length : 0;
 		if (shadow) {
 			ctx.ui?.notify?.(saved > 0 ? `Session retrieval (shadow): would save ${saved} characters.` :

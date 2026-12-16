@@ -96,11 +96,12 @@ test('local ranking, Jev reranking and adjacent evidence stay within the approve
   assert.ok(stats.savedChars > 0);
 });
 
-test('off and local-only policy never use global cloud order; shadow does not trim', async t => {
+test('unauthorized sessions never inherit global provider consent; shadow does not trim', async t => {
   const {configure, run, prompts, requests, notices} = fixture(t);
   for (const mode of ['off', 'shadow', 'on']) {
     configure(mode);
-    assert.deepEqual(featureConfig('sessions').order, ['local']);
+    assert.deepEqual(featureConfig('sessions').order, []);
+    assert.equal(featureConfig('sessions').mode, 'off');
     assert.equal((await run()).details.context, 'full');
   }
   assert.equal(requests.length, 0);

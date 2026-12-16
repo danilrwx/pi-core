@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { batteryQuestions, batteryScores, readBattery } from '../flow/battery.ts';
-import { route } from '../flow/routing.ts';
+import { isRouteRequest, route } from '../flow/routing.ts';
 import { batteryCases, batteryReport, quantileCases, quantileReport } from '../extensions/classifier/battery-benchmark.ts';
 import { benchmarkPrompts } from '../extensions/classifier/prompt-benchmark.ts';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -38,6 +38,7 @@ test('only authorized shadow observes a single battery, never applying scores or
   let bad=false;
   Object.defineProperty(process,'send',{configurable:true,value:({classify}:{classify:{state:object;questions:object}})=>{
     assert.deepEqual(classify.state,{public_hint:'test'});
+    assert.ok(isRouteRequest(classify));
     calls.push(Object.keys(classify.questions));
     queueMicrotask(()=>process.emit('message',{answers:{...answers,parallel:flag(bad?2:0),
       intent:{choice:'research',confidence:1},blocker:{choice:'none',confidence:1}}},undefined));
@@ -91,22 +92,23 @@ test('difficulty sweep keeps labels out of both prompts and separates held-out e
   assert.ok(lines.includes('validation ordinal q0.8: 40/200 exact, under 0, over 160, expert FN 0 FP 160'));
 });
 
-test('managed Julia ordinal result is audit-only even when the name resembles Jev',async t=>{
+test('Q80 requires an eligible Jev provider and model ID from the host',async t=>{
   const previous=Object.getOwnPropertyDescriptor(process,'send');
   t.after(()=>{if(previous) Object.defineProperty(process,'send',previous); else Reflect.deleteProperty(process,'send');});
-  let classifier='local/Julia-1-Q8_0';
+  let classifier: string;
   Object.defineProperty(process,'send',{configurable:true,value:()=>queueMicrotask(()=>process.emit('message',{
     classifier,answers:{ordinal:answers.ordinal,intent:{choice:'research',confidence:1},blocker:{choice:'none',confidence:1}},
   },undefined))});
   const plan={intent:'research',ambiguous:true,public_hint:'test'};
   const policy={mode:'apply',shadow_reviewed:true,allow_public_hint:true,difficulty_quantile:0.8 as const};
-  for(classifier of ['local/Julia-1-Q8_0','local/jev-test','llama.cpp/jev','demo/not-jev']) {
+  for(classifier of ['','jev','local/jev-test','llama.cpp/jev','demo/not-jev','demo/jev/chat','bad provider/jev']) {
     const [,audit]=await route(plan,policy);
     assert.deepEqual(audit.ordinal,{quantile:0.8,level:4,eligible:false});
     assert.equal(audit.proposed_difficulty,undefined);
     assert.equal(audit.difficulty,null);
   }
-  classifier='demo/typesafe/jev-test';
-  assert.equal((await route(plan,policy))[1].difficulty,3);
+  for (classifier of ['openrouter/~typesafe/jev-latest','flant/jev','demo/typesafe/jev-test']) {
+    assert.equal((await route(plan,policy))[1].difficulty,3);
+  }
   assert.equal((await route(plan,{...policy,step_battery:true}))[1].fallback,'invalid_quantile_policy');
 });

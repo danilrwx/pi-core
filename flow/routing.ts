@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import { isJevModel, isJevProvider } from './jev.ts';
+import type { ClassifierContext } from '@earendil-works/pi-ai';
 import { batteryProbe, batteryScores, ordinalQuestion, ordinalQuantile, readBattery } from './battery.ts';
 const criteria = {
   discussion: 'Discuss or explain without inspecting project files.',
@@ -23,7 +26,6 @@ interface Policy {
   rate_difficulty?: boolean;
   step_battery?: boolean;
   difficulty_quantile?: 0.8;
-  allow_escalation?: boolean;
   confidence_floor?: number;
 }
 interface Audit {
@@ -69,9 +71,23 @@ export function routeQuestions(rate: boolean, ordinal = false) {
   };
 }
 
-async function decide(hint: string, key: string, questions: ReturnType<typeof routeQuestions>, ipcTimeout: number, escalationFloor?: number): Promise<string | null> {
+function validHint(hint: unknown): hint is string {
+  return typeof hint === 'string' && !!hint.trim() && hint.length <= 4000 && [...hint].length <= 2000;
+}
+
+// Only the public hint and the controller's fixed question sets may leave Pi.
+export function isRouteRequest(value: unknown): value is ClassifierContext {
+  const request = value as Partial<ClassifierContext> | null;
+  const hint = request?.state?.public_hint;
+  if (!validHint(hint)) return false;
+  const questions = request?.questions;
+  const expected = questions?.step ? {...routeQuestions(false), ...batteryProbe(hint).questions}
+    : routeQuestions(!questions?.ordinal && !!questions?.difficulty, !!questions?.ordinal);
+  return isDeepStrictEqual(value, {state:{public_hint:hint}, questions:expected});
+}
+
+async function decide(hint: string, key: string, questions: ReturnType<typeof routeQuestions>, ipcTimeout: number): Promise<string | null> {
   if (process.send) {
-    // Escalation consent stays on IPC, outside the provider request.
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { process.off('message', receive); reject(new Error('timeout')); }, ipcTimeout);
       function receive(reply: unknown) {
@@ -81,7 +97,7 @@ async function decide(hint: string, key: string, questions: ReturnType<typeof ro
         resolve(Buffer.byteLength(raw) <= 65536 ? raw : null);
       }
       process.once('message', receive);
-      process.send!({escalationFloor, classify:{state:{public_hint:hint}, questions}});
+      process.send!({classify:{state:{public_hint:hint}, questions}});
     });
   }
   const url = new URL(process.env.JEV_URL!);
@@ -123,7 +139,8 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
   const { intent, public_hint: hint } = plan;
   const { allow_public_hint, shadow_reviewed, confidence_floor: floor = 0.6 } = policy;
   // The host can veto or downgrade an authorized request, never authorize one.
-  let mode = policy.mode ?? 'off';
+  const defaultShadow = !!process.send && policy.mode === undefined && allow_public_hint === true;
+  let mode = policy.mode ?? (defaultShadow ? 'shadow' : 'off');
   if (limits?.mode === 'off') mode = 'off';
   if (limits?.mode === 'shadow' && mode === 'apply') mode = 'shadow';
   const log: Audit = {
@@ -140,16 +157,18 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
     return keep('not_eligible');
   }
   if (allow_public_hint !== true) return keep('no_consent');
-  if (typeof hint !== 'string' || !hint.trim() || hint.length > 4000 || [...hint].length > 2000) {
+  if (!validHint(hint)) {
     return keep('invalid_hint');
   }
   if (!probability(floor)) return keep('invalid_floor');
-  const quantile = policy.difficulty_quantile;
+  const quantile = defaultShadow && policy.difficulty_quantile === undefined &&
+    policy.rate_difficulty !== true && policy.step_battery !== true ? 0.8 : policy.difficulty_quantile;
   if (quantile !== undefined && (quantile !== 0.8 || policy.rate_difficulty === true || policy.step_battery === true || !process.send)) {
     return keep('invalid_quantile_policy');
   }
   const key = process.env.JEV_API_KEY ?? '';
   if (!process.send && (!key || !process.env.JEV_URL || !process.env.JEV_MODEL)) return keep('missing_key');
+  if (!process.send && !isJevModel(process.env.JEV_MODEL!)) return keep('invalid_model');
 
   const start = performance.now();
   let raw: string | null;
@@ -159,9 +178,7 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
   const observe = !!process.send && mode === 'shadow' && policy.step_battery === true && policy.rate_difficulty !== true;
   const questions = observe ? {...routeQuestions(false), ...batteryProbe(hint).questions} : routeQuestions(policy.rate_difficulty === true, quantile !== undefined);
   try {
-    const escalationFloor = mode === 'apply' && shadow_reviewed === true && policy.allow_escalation === true
-      ? Math.max(floor, limits?.threshold ?? 0) : undefined;
-    raw = await decide(hint, key, questions, (limits?.timeoutMs ?? 4800) + 200, escalationFloor);
+    raw = await decide(hint, key, questions, (limits?.timeoutMs ?? 4800) + 200);
   } catch {
     return keep('request_failed');
   } finally {
@@ -179,7 +196,8 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
       if (!answers.ordinal) return keep('invalid_response');
       const level = ordinalQuantile(answers.ordinal, quantile);
       // Only trust the model key supplied by the Pi host, never a provider answer.
-      const eligible = /^(?!local\/|llama\.cpp\/)[^/]+\/(?:[^/]+\/)*jev(?:-[^/]+)?$/.test(log.classifier ?? '');
+      const [provider, ...model] = (log.classifier ?? '').split('/');
+      const eligible = isJevProvider(provider) && isJevModel(model.join('/'));
       log.ordinal = {quantile, level, eligible};
       if (eligible) log.proposed_difficulty = level * 0.75;
     }
