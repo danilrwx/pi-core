@@ -43,7 +43,7 @@ export interface ClassifierConfig {
   threshold?: number;
   timeoutMs?: number;
 }
-export const defaultOrder = ['local', 'openrouter', 'flant'];
+export const defaultOrder = ['openrouter', 'flant', 'local'];
 export const configPath = () => join(getAgentDir(), 'classifier.json');
 
 function validate(value: unknown): ClassifierConfig {

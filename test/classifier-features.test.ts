@@ -1,3 +1,5 @@
+import { localSkillRequest, shortlist, skillDecision } from '../extensions/classifier/skill-match.ts';
+import { skillCases } from '../extensions/classifier/skill-cases.ts';
 import { strict as assert } from 'node:assert';
 import { mkdtempSync,writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,7 +44,7 @@ test('recommendations never load skills, never transmit raw prompts and require 
     classify:async (model:any,body:any)=>{requests.push({model,body});return {stopReason:'stop',answers:{s0:{type:'bool',probability:.91}}};},
   }};
   const run = (s:string)=>commands.classifier.handler('feature skills '+s,ctx);
-  const event = {messageType:'user',prompt:'private.customer asks about network latency',systemPromptOptions:{sections:{required:'always'}}};
+  const event = {messageType:'user',prompt:'private.customer asks about network latency',systemPromptOptions:{skills:[{name:'tracing'}],sections:{required:'always'}}};
   const suggest = (prompt=event.prompt)=>hooks.before_agent_start({...event,prompt},ctx);
   await suggest(); await run('shadow demo');
   await suggest('/skill:tracing network'); await suggest('use tracing for network'); await suggest('unrelated');
@@ -152,4 +154,65 @@ test('validation pins one call per cloud example; no calibration retries or labe
   assert.match(notes.at(-1)!,/24\/24 answered.*0 unanswered/);
   assert.match(notes.at(-1)!,/FP 12 · FN 0/);
   assert.match(notes.at(-1)!,/FP 0 · FN 12/);
+});
+
+test('local-first skill prefilter rejects weak overlaps without loading a model or fallback', async t => {
+  isolate(t);
+  await saveClassifier({order:['local','demo'],features:{skills:{order:['local','demo'],mode:'auto'}}});
+  let hook:any;
+  register({on:(name:string,fn:unknown)=>{ if (name==='before_agent_start') hook=fn; },registerCommand(){},
+    getCommands:()=>[{source:'skill',name:'skill:tracing',description:'Debug network latency in logs'}]} as any);
+  let lookups=0;
+  const ctx={modelRegistry:{getModelsOfType:()=>{lookups++;return [];}}};
+  for (const prompt of ['network network','network logs','logs','unrelated']) {
+    await hook({messageType:'user',prompt,systemPromptOptions:{skills:[{name:'tracing'}],sections:{}}},ctx);
+  }
+  assert.equal(lookups,0);
+});
+
+test('strong RU and EN matches preview before suggesting; manual, hidden and explicit skills stay out',async t=>{
+  isolate(t);
+  await saveClassifier({order:['local'],features:{skills:'auto'}});
+  let hook:any;
+  const notices:string[] = [];
+  register({on:(name:string,fn:unknown)=>{if(name==='before_agent_start')hook=fn;},registerCommand(){},
+    getCommands:()=>['web-search','github','agent-browser'].map(name=>({name:'skill:'+name,source:'skill'}))} as any);
+  const ctx={ui:{notify:(text:string)=>notices.push(text)}};
+  const run = async (prompt:string,skills:any[]|undefined) => {
+    const sections:Record<string,string> = {required:'keep'};
+    await hook({messageType:'user',prompt,systemPromptOptions:{skills,sections}},ctx);
+    assert.equal(sections.required,'keep');
+    return sections.skill_suggestions;
+  };
+  const query = 'Найди в интернете дату релиза';
+  const visible = [{name:'web-search'},{name:'github'}];
+  assert.equal(await run(query,undefined),undefined);
+  assert.equal(await run(query,[{name:'web-search',disableModelInvocation:true}]),undefined);
+  assert.equal(await run('Open a website and click submit',visible),undefined);
+  assert.equal(await run('use github for PR #9',visible),undefined);
+  assert.equal(await run('/skill:github PR #9',visible),undefined);
+  assert.equal(notices.length,0);
+  assert.equal(await run(query,visible),undefined);
+  assert.match(notices[0],/shadow.*skill:web-search/);
+  assert.match(await run('Use gh to check PR #9',visible),/skill:github/);
+  assert.equal(await run('Review a GitLab MR, not a PR',visible),undefined);
+});
+
+test('short technical terms, bounded local queries and valid choices only',()=>{
+  const skills = [{name:'skill:api-review',description:'API MR review for VM resources'}];
+  const candidates = shortlist(skills,'MR for API');
+  assert.equal(candidates.length,1);
+  assert.equal(candidates[0].strong,false);
+  assert.equal(shortlist(skills,'MR MR').length,0);
+  const request = localSkillRequest('x'.repeat(800),candidates,'choice');
+  assert.deepEqual(request.state,{query:'x'.repeat(640)});
+  const answer = (choice:string,confidence:number) => ({type:'choice' as const,choice,confidence,probabilities:{s0:1,none:0}});
+  assert.deepEqual(skillDecision(answer('s0',0.8),candidates,0.8),{name:skills[0].name,uncertain:false});
+  assert.deepEqual(skillDecision(answer('s0',0.5),candidates,0.8),{name:undefined,uncertain:true});
+  assert.deepEqual(skillDecision(answer('s0',0.2),candidates,0.8),{name:undefined,uncertain:false});
+  assert.equal(skillDecision(answer('none',1),candidates,0.8).name,undefined);
+  assert.throws(()=>skillDecision(answer('s9',1),candidates,0.8));
+  assert.throws(()=>skillDecision(answer('s0',NaN),candidates,0.8));
+  assert.equal(new Set(skillCases.map(([q])=>q)).size,99);
+  assert.equal(skillCases.filter(([,label])=>!label).length,30);
 });

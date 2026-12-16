@@ -208,6 +208,30 @@ test("actual controller: research plan reaches researched", async t => {
   assert.equal(metrics.at(-1).uncached_input, 7);
 });
 
+test('real controller records profile in shadow and raises the child tier only after review', async t => {
+  const {cwd} = fixture(t);
+  process.env.MANAGED_FLOW = controller;
+  const home = process.env.FLOW_HOME = mkdtempSync(join(cwd, 'profile-'));
+  const ctx = await context(cwd);
+  const requests: RequestBody[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return response(JSON.stringify({conclusion:'ok',sources:['wt'],unknown:[]}));
+  });
+  for (const plan of ['shadow','apply']) {
+    writeFileSync(join(home, `${plan}.json`), JSON.stringify({cwd, intent:'research',
+      request:'Investigate intermittent failures across services', bounds:'wt', stop:'definition', files:{wt:'example'},
+      task_profile:{mode:plan,shadow_reviewed:true}}));
+    const {details} = await tool().execute('id', {plan}, undefined, undefined, ctx);
+    assert.equal(details.state,'researched');
+    assert.equal(details.last_model.profile.level,'hard');
+    assert.equal(details.last_model.profile.kind,'research');
+    assert.equal(details.last_model.profile.proposed,2.25);
+  }
+  assert.deepEqual(requests.map(r => r.model), ['light','expert']);
+  assert.equal(ctx.model.id, 'fake');
+});
+
 test('stage effort spans only Pi-supported levels; explicit effort wins even when off', () => {
   const child = { ...model, reasoning:true, thinkingLevelMap:{ minimal:null, medium:null, xhigh:'xhigh', max:'max' } };
   assert.deepEqual([0, 0.75, 1.5, 2.25, 3].map(difficulty => stageEffort(child, {difficulty}, 'medium')),

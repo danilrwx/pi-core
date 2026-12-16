@@ -11,7 +11,7 @@ const resolver = createJiti(base);
 export const resolveHost = (name) => resolver.esmResolve(name, { conditions: ["import"] });
 export const importHost = (name) => import(resolveHost(name));
 const alias = Object.fromEntries([
-  "@earendil-works/pi-coding-agent", "@earendil-works/pi-ai", "@earendil-works/pi-agent-core", "@earendil-works/pi-tui", "typebox",
+  "@earendil-works/pi-coding-agent", "@earendil-works/pi-ai/providers/all", "@earendil-works/pi-ai", "@earendil-works/pi-agent-core", "@earendil-works/pi-tui", "typebox",
 ].map((name) => [name, fileURLToPath(resolveHost(name))]));
 if (process.env.PI_TEST_DEPENDENCY_MODULES) {
   const deps = createRequire(join(process.env.PI_TEST_DEPENDENCY_MODULES, "pi-core-tests.cjs"));

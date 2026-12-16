@@ -1,10 +1,6 @@
 ---
 name: caveman
-description: >
-  Ultra-compressed communication mode. Slash token usage ~75% by speaking like caveman
-  while keeping full technical accuracy. Use when user says "caveman mode", "talk like caveman",
-  "use caveman", "less tokens", "be brief", or invokes /caveman. Also auto-triggers
-  when token efficiency is requested.
+description: "Compress replies when the user requests terse answers, fewer tokens or minimal wording. Not for shortening code, files or data. Отвечать предельно кратко, без воды, экономить токены."
 ---
 
 # Caveman Mode

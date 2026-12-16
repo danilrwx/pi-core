@@ -8,6 +8,8 @@ import { classifierConfig, configPath, localOptions, saveClassifier } from '../e
 import { classifyLocal, localPid, stopLocal } from '../extensions/lib/local-classifier.ts';
 import { localPaths, ensureLocal } from '../extensions/lib/local-install.ts';
 import { benchmark } from '../extensions/classifier/benchmark.ts';
+import { distill } from '../extensions/classifier/distill.ts';
+import { compareMu } from '../extensions/classifier/mu.ts';
 import register from '../extensions/classifier/index.ts';
 
 function isolate(t: TestContext) {
@@ -78,6 +80,26 @@ http.createServer((req,res)=>{
   assert.ok(pid);
   assert.equal(localPid(),pid);
   for (const result of await Promise.all([first,second])) assert.equal(result.stopReason,'stop');
+  // Auto uses registered Jev before an installed worker, then falls back on 402.
+  const {classify} = await import('../extensions/lib/classifier.ts');
+  const calls:string[]=[];
+  let paid=true;
+  const ctx:any={ui:{notify(){}},modelRegistry:{
+    getModelsOfType:(_:string,provider:string)=>[{provider,id:'typesafe/jev-test'}],
+    getProviderAuthStatus:()=>({configured:true}),
+    classify:async(m:any,_q:any,options:any)=>{
+      calls.push(m.provider);
+      if(paid) return {stopReason:'stop',answers:{ok:{type:'bool',probability:0.1}}};
+      options.onResponse({status:402});
+      return {stopReason:'error'};
+    },
+  }};
+  await command.handler('auto',ctx);
+  const decide=()=>classify(ctx,{state:{},questions:{ok:{type:'bool',instructions:'OK?',criteria:{true:'yes',false:'no'}}}},AbortSignal.timeout(4000));
+  assert.equal((await decide()).key,'openrouter/typesafe/jev-test');
+  paid=false;
+  assert.equal((await decide()).key,'local/tiny');
+  assert.deepEqual(calls,['openrouter','openrouter','flant']);
   await sleep(1400);
   assert.equal(localPid(),undefined);
   assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
@@ -88,10 +110,10 @@ http.createServer((req,res)=>{
   assert.throws(()=>process.kill(next,0),{code:'ESRCH'});
 });
 
-test('local first, available Jev next; private data only to opted-in providers', async t => {
+test('available Jev first, installed Julia last; private data only to opted-in providers', async t => {
   isolate(t);
   const {classifiers} = await import('../extensions/lib/classifier.ts');
-  const order = ['local','openrouter','flant'];
+  const order = ['openrouter','flant','local'];
   assert.deepEqual(classifierConfig()?.order,order);
   let openrouter = false;
   const ctx:any = {modelRegistry:{
@@ -138,5 +160,41 @@ test('external benchmark requires interactive consent for the exact validation t
   ctx.hasUI = true;
   await benchmark(ctx as any,'fixture/jev-test',100);
   assert.equal(prompts,1);
+  ctx.ui.confirm = async (_,message) => {
+    assert.match(message,/440 synthetic requests to fixture\/jev-test/);
+    prompts++;
+    return false;
+  };
+  await distill(ctx as any,"fixture/jev-test",100);
+  ctx.hasUI = false;
+  await distill(ctx as any,"fixture/jev-test",100);
+  assert.equal(prompts,2);
+  ctx.ui.confirm = async (_,message) => {
+    assert.match(message,/128 synthetic requests to fixture\/jev-test/);
+    prompts++;
+    return false;
+  };
+  await compareMu(ctx as any,"fixture/jev-test",100);
+  ctx.hasUI = true;
+  await compareMu(ctx as any,"fixture/jev-test",100);
+  assert.equal(prompts,3);
   assert.equal(calls,0);
+});
+
+test('skills fallback when managed worker is absent cannot receive the private query',async t=>{
+  isolate(t);
+  await saveClassifier({order:['local','demo'],features:{skills:{mode:'shadow',order:['local','demo']}}});
+  let hook:any;
+  register({on:(name:string,fn:unknown)=>{if(name==='before_agent_start')hook=fn;},registerCommand(){},
+    getCommands:()=>[{source:'skill',name:'skill:tracing',description:'Debug network latency in logs'}]} as any);
+  const requests:unknown[]=[];
+  const ctx={ui:{notify(){}},modelRegistry:{getModelsOfType:()=>[{provider:'demo',id:'jev-test'}],
+    getProviderAuthStatus:()=>({configured:true}),classify:async (_:unknown,body:unknown)=>{
+      requests.push(body);return {stopReason:'stop',answers:{s0:{type:'bool',probability:0.91}}};
+    }}};
+  await hook({messageType:'user',prompt:'Debug network latency /private/client-929',
+    systemPromptOptions:{skills:[{name:'tracing'}],sections:{}}},ctx);
+  assert.equal(requests.length,1);
+  assert.doesNotMatch(JSON.stringify(requests),/private|client-929|"query"/);
+  assert.match(JSON.stringify(requests),/"terms":\["debug","network","latency"\]/);
 });

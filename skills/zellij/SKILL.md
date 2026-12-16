@@ -1,6 +1,6 @@
 ---
 name: zellij
-description: "Remote control zellij sessions for interactive CLIs (python, gdb, lldb, etc.) by sending keystrokes and scraping pane output."
+description: "Control Zellij tabs and panes: action write-chars, dump-screen, new-pane, go-to-tab or apply a KDL layout. Not for tmux. Управлять вкладками и панелями терминала через команды action."
 license: Vibecoded
 ---
 

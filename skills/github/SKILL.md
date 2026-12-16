@@ -1,6 +1,6 @@
 ---
 name: github
-description: "Interact with GitHub using the `gh` CLI. Use `gh issue`, `gh pr`, `gh run`, and `gh api` for issues, PRs, CI runs, and advanced queries."
+description: "Manage GitHub pull requests (PRs), issues, reviews and Actions CI runs with gh. Not for GitLab MRs or local git history. Проверить CI, открыть PR, разобрать замечания ревью или задачи через gh."
 ---
 
 # GitHub Skill

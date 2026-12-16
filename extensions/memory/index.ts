@@ -5,8 +5,11 @@ import { Type } from "typebox";
 import { completeArgs } from "../lib/complete.js";
 import { addMemory, clearScope, forgetMemory, importClaude, loadAll, memoryRoot, searchMemories, type Memory, type MemoryScope } from "./store.js";
 import { DecisionCache, decisionKey, normalizeQuery } from "./cache.js";
-import { preview, featureConfig, type Mode } from "../lib/classifier-config.ts";
-import { applied } from "../lib/classifier-stats.ts";
+import { migrationPreview } from "./migration.js";
+import { recordFeedback, recordRecall, usageReport } from "./usage.js";
+import { rankRules } from "./triggers.js";
+import { preview, policyKey, featureConfig, type Mode } from "../lib/classifier-config.ts";
+import { applied, observed, measured } from "../lib/classifier-stats.ts";
 import { classifierError } from '../lib/classifier.ts';
 import { CANDIDATE_LIMIT, classifyMemories, JEV_POLICY, memoryKey, RECALL_LIMIT, resolveJev, reviewMemories } from "./jev.js";
 
@@ -19,7 +22,7 @@ function scopeOf(value: unknown, fallback: ScopeArg): ScopeArg {
 }
 function lines(memories: Memory[]): string {
   if (!memories.length) return "No memories found.";
-  return memories.map((memory) => `[${memory.scope}/${memory.type}] ${memory.id} · ${memory.text.slice(0, 160).replace(/\s+/g, " ")}${memory.tags.length ? ` (${memory.tags.join(", ")})` : ""}`).join("\n");
+  return memories.map((memory) => `[${memory.scope}/${memory.type}] ${memory.id} · ${memory.trigger ? memory.trigger + " => " : ""}${memory.text.slice(0, 160).replace(/\s+/g, " ")}${memory.tags.length ? ` (${memory.tags.join(", ")})` : ""}`).join("\n");
 }
 function safeScope(value: unknown): MemoryScope {
   return value === "global" ? "global" : "project";
@@ -71,20 +74,41 @@ export default function memory(pi: ExtensionAPI) {
   async function recall(context: ExtensionContext, prompt: string, all: Memory[]): Promise<Memory[]> {
     const config = featureConfig("memory");
     const current = mode(config);
-    const candidates = searchMemories(all, prompt, CANDIDATE_LIMIT);
-    const fallback = candidates.slice(0, RECALL_LIMIT);
-    if (current === "off" || !candidates.length || context.signal?.aborted || looksLikeSecret(prompt)) return fallback;
+    const ordinary = searchMemories(all.filter(m => !m.trigger), prompt, CANDIDATE_LIMIT);
+    const fallback = ordinary.slice(0, RECALL_LIMIT);
+    if (current === "off" || context.signal?.aborted || looksLikeSecret(prompt)) return fallback;
+    const start = performance.now();
+    const rules = rankRules(all,prompt).filter(r => !looksLikeSecret(r.note.trigger!));
+    const localFirst = config.order[0] === "local";
+    const direct = localFirst ? rules.filter(r => r.strong).slice(0,RECALL_LIMIT).map(r => r.note) : [];
+    const shadow = preview('memory', current);
+    if (direct.length) {
+      measured("memory", "rules/local", performance.now()-start, true, 0);
+      if (shadow) observed("memory", policyKey("memory"));
+    }
+    function finish(hits:Memory[], model?:string) {
+      const notes = [...direct,...hits].slice(0,RECALL_LIMIT);
+      if (shadow) {
+        if (model) reviewedModel = model;
+        context.ui.notify(`Memory shadow: would recall ${notes.map(memoryKey).join(", ") || "no notes"}. Using keyword results.`, "info");
+        return fallback;
+      }
+      applied("memory");
+      return notes;
+    }
+    const pending = rules.filter(r => !localFirst || !r.strong).map(r => r.note);
+    const candidates = [...pending,...ordinary].slice(0,CANDIDATE_LIMIT);
+    if (!candidates.length || direct.length === RECALL_LIMIT) return direct.length ? finish([]) : fallback;
     const resolved = resolveJev(context);
     if (!resolved) {
       classifierError(context, 'No memory classifier available; using keyword search');
-      return fallback;
+      return direct.length ? finish(fallback) : fallback;
     }
-    const shadow = preview('memory', current);
     const candidatesHash = createHash("sha256")
-      .update(JSON.stringify(candidates.map(m => [memoryKey(m), m.description, m.type, m.tags, m.updatedAt])))
+      .update(JSON.stringify(candidates.map(m => [memoryKey(m), m.trigger, m.description, m.type, m.tags, m.updatedAt])))
       .digest("hex");
     const cacheKey = (model: string) => decisionKey({
-      model, policy: JEV_POLICY + ":" + config.threshold, query: normalizeQuery(prompt), candidatesHash,
+      model, policy: JEV_POLICY + ":" + config.threshold, query: pending.length ? prompt : normalizeQuery(prompt), candidatesHash,
     });
     const cached = await cache.get(cacheKey(resolved.key));
     if (context.signal?.aborted || current !== mode() || JSON.stringify(config) !== lastConfig) return fallback;
@@ -95,7 +119,7 @@ export default function memory(pi: ExtensionAPI) {
       const result = await classifyMemories(context, prompt, candidates, config);
       stats.lastUsage = result.usage;
       stats.lastModel = result.model;
-      if (result.error) { stats.errors++; return fallback; }
+      if (result.error) { stats.errors++; return direct.length && !context.signal?.aborted && current === mode() ? finish(fallback) : fallback; }
       stats.calls++;
       selected = result.selected;
       await cache.set(cacheKey(result.model), selected, result.usage).catch(() => {});
@@ -103,13 +127,7 @@ export default function memory(pi: ExtensionAPI) {
     if (context.signal?.aborted || current !== mode()) return fallback;
     const byId = new Map(candidates.map(memory => [memoryKey(memory), memory]));
     const hits = selected.slice(0, RECALL_LIMIT).map(entry => byId.get(entry.id)).filter((m): m is Memory => !!m);
-    if (shadow) {
-      reviewedModel = resolved.key;
-      context.ui.notify(`Memory shadow: would recall ${hits.map(memoryKey).join(", ") || "no notes"}. Using keyword results.`, "info");
-      return fallback;
-    }
-    applied("memory");
-    return hits;
+    return finish(hits,resolved.key);
   }
   async function search(cwd: string, query: string, scope: ScopeArg, limit = 8): Promise<Memory[]> {
     const memories = await loadAll(cwd);
@@ -148,10 +166,12 @@ export default function memory(pi: ExtensionAPI) {
     const perNote = Math.floor((4000 - header.length) / hits.length) - 1;
     const notes = hits.map(memory => {
       const tags = memory.tags.length ? ` (${memory.tags.join(", ").slice(0, 120)})` : "";
-      const prefix = `- [${memory.scope}/${memory.type}] ${memory.description}${tags}: `;
+      const prefix = `- [${memory.scope}/${memory.type}] ${memory.trigger ? "Condition: " + memory.trigger + "; lesson" : memory.description}${tags}: `;
       return prefix + memory.text.replace(/\s+/g, " ").slice(0, Math.min(1200, perNote - prefix.length));
     });
     event.systemPromptOptions.sections.long_term_memory = [header, ...notes].join("\n");
+    // Count actual injections, not shadow predictions or inferred use by a model.
+    await recordRecall(context.cwd,hits).catch(() => {});
   });
 
   pi.registerTool({
@@ -169,6 +189,8 @@ export default function memory(pi: ExtensionAPI) {
       action: Type.Union([Type.Literal("search"), Type.Literal("add"), Type.Literal("list"), Type.Literal("forget"), Type.Literal("clear")]),
       query: Type.Optional(Type.String({ description: "Search text for action=search" })),
       text: Type.Optional(Type.String({ description: "Memory text for action=add" })),
+      trigger: Type.Optional(Type.String({ minLength: 1, maxLength: 240, description: "When this lesson applies. Use a short, specific condition without secrets." })),
+      lesson: Type.Optional(Type.String({ description: "Advice for this condition. Use with trigger instead of text." })),
       description: Type.Optional(Type.String({ description: "One-line description for action=add" })),
       type: Type.Optional(Type.Union([Type.Literal("feedback"), Type.Literal("project"), Type.Literal("reference"), Type.Literal("user")], { description: "Claude-style memory type" })),
       tags: Type.Optional(Type.Array(Type.String(), { description: "Optional lowercase tags" })),
@@ -179,8 +201,13 @@ export default function memory(pi: ExtensionAPI) {
     async execute(_id, params, _signal, _update, context) {
       try {
         if (params.action === "add") {
+          if (params.lesson !== undefined && (params.trigger === undefined || params.text !== undefined))
+            throw new Error("Use lesson with trigger instead of text");
+          const text = params.lesson ?? params.text;
+          if (params.trigger !== undefined && looksLikeSecret([params.trigger,text,params.description,...(params.tags ?? [])].join("\n")))
+            throw new Error("Refusing to store a secret in a memory rule");
           const result = await addMemory(context.cwd, {
-            text: params.text, tags: params.tags, scope: safeScope(params.scope),
+            text, trigger:params.trigger, tags: params.tags, scope: safeScope(params.scope),
             description: params.description, type: params.type,
           });
           if (!result.duplicate) invalidate();
@@ -215,12 +242,23 @@ export default function memory(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("memory", {
-    description: "Long-term memory: /memory | add <text> | search <query> | forget <id> | clear project|global | import claude | auto on|off | review [query] | jev shadow|on|off|status|clear-cache",
-    getArgumentCompletions: (prefix) => completeArgs(prefix, ["add", "search", "forget", "clear", "list", "import", "auto", "review", "jev"], { import: ["claude"], auto: ["on", "off"], jev: ["shadow", "on", "off", "status", "clear-cache"] },
-      { add: "store a durable fact (project scope)", search: "find memories", forget: "delete by id", clear: "wipe one scope", list: "list memories", import: "import Claude Code memory", auto: "capture explicit remember requests", review: "suggest duplicates, contradictions and outdated notes", jev: "Jev summary recall and cache" }),
+    description: "Long-term memory: /memory | add <text> | rule <condition> => <lesson> | search <query> | forget <id> | clear project|global | import claude | auto on|off | stats | feedback <scope/id> useful|miss | migrate preview | review [query] | jev shadow|on|off|status|clear-cache",
+    getArgumentCompletions: (prefix) => completeArgs(prefix, ["add", "rule", "search", "forget", "clear", "list", "import", "auto", "stats", "feedback", "migrate", "review", "jev"], { migrate: ["preview"], import: ["claude"], auto: ["on", "off"], jev: ["shadow", "on", "off", "status", "clear-cache"] },
+      { add: "store a durable fact (project scope)", rule: "store a condition => lesson", search: "find memories", forget: "delete by id", clear: "wipe one scope", list: "list memories", import: "import Claude Code memory", auto: "capture explicit remember requests", stats: "show recalls and explicit feedback", feedback: "rate scope/id useful or miss", migrate: "preview rule candidates without writing", review: "suggest duplicates, contradictions and outdated notes", jev: "Jev summary recall and cache" }),
     handler: async (args, context) => {
       const [action = "list", ...rest] = args.trim().split(/\s+/).filter(Boolean);
       try {
+        if (action === "rule") {
+          const separator = rest.indexOf("=>");
+          if (separator <= 0 || separator === rest.length-1) throw new Error("Usage: /memory rule <condition> => <lesson>");
+          const trigger = rest.slice(0,separator).join(" ");
+          const text = rest.slice(separator+1).join(" ");
+          if (trigger.length > 240) throw new Error("Condition must not exceed 240 characters");
+          if (looksLikeSecret(trigger) || looksLikeSecret(text)) throw new Error("Refusing to store a secret in a memory rule");
+          const result = await addMemory(context.cwd,{trigger,text,type:"feedback"});
+          if (!result.duplicate) invalidate();
+          context.ui.notify(`${result.duplicate ? "Already stored" : "Saved"} ${result.memory.id} (project)`,"info"); return;
+        }
         if (action === "add") {
           const text = rest.join(" ");
           if (!text) { context.ui.notify("Usage: /memory add <text>", "info"); return; }
@@ -232,6 +270,25 @@ export default function memory(pi: ExtensionAPI) {
           const value = rest[0];
           if (value === "on" || value === "off") { auto = value === "on"; context.ui.notify(`Auto-memory ${value}.`, "info"); return; }
           context.ui.notify(`Auto-memory: ${auto ? "on" : "off"}. Use /memory auto on|off.`, "info"); return;
+        }
+        if (action === "stats") {
+          context.ui.notify(await usageReport(context.cwd,await loadAll(context.cwd)),"info");
+          return;
+        }
+        if (action === "feedback") {
+          const [key,rating] = rest;
+          if (rest.length !== 2 || !["useful","miss"].includes(rating))
+            throw new Error("Usage: /memory feedback <scope/id> useful|miss");
+          const matches = (await loadAll(context.cwd)).filter(m => memoryKey(m) === key);
+          if (matches.length !== 1) throw new Error("Specify a unique project/id or global/id from /memory stats");
+          await recordFeedback(context.cwd,matches[0],rating === "useful");
+          context.ui.notify(`Recorded ${rating} for ${key}.`,"info");
+          return;
+        }
+        if (action === "migrate") {
+          if (rest.length !== 1 || rest[0] !== "preview") throw new Error("Usage: /memory migrate preview (read only)");
+          context.ui.notify(migrationPreview(await loadAll(context.cwd),looksLikeSecret),"info");
+          return;
         }
         if (action === "review") {
           const all = await loadAll(context.cwd);

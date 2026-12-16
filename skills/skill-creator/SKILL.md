@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Guide for creating effective skills. This skill should be used when users want to create a new skill (or update an existing skill) that extends Claude's capabilities with specialized knowledge, workflows, or tool integrations.
+description: "Create, edit or validate agent skills, SKILL.md instructions and triggers. Not for ordinary documentation or using an existing skill. Создать или обновить навык агента, настроить скилл и условия его вызова."
 license: Complete terms in LICENSE.txt
 ---
 

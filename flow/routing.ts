@@ -1,3 +1,4 @@
+import { batteryProbe, batteryScores, readBattery } from './battery.ts';
 const criteria = {
   discussion: 'Discuss or explain without inspecting project files.',
   research: 'Read-only investigation of the project.',
@@ -20,6 +21,8 @@ interface Policy {
   allow_public_hint?: boolean;
   shadow_reviewed?: boolean;
   rate_difficulty?: boolean;
+  step_battery?: boolean;
+  allow_escalation?: boolean;
   confidence_floor?: number;
 }
 interface Audit {
@@ -35,6 +38,7 @@ interface Audit {
   proposed_blocker: Blocker | null;
   blocker_confidence: number | null;
   blocker_probabilities: Partial<Record<Blocker, number>>;
+  battery?: ReturnType<typeof readBattery> & { scores: ReturnType<typeof batteryScores> };
   proposed_difficulty?: number;
   difficulty?: number | null;
   latency_ms: number;
@@ -51,17 +55,20 @@ interface Decision {
 
 interface Limits { mode: 'off' | 'shadow' | 'on'; threshold: number; timeoutMs: number }
 
-async function decide(hint: string, key: string, rate: boolean, ipcTimeout: number): Promise<string | null> {
-  const questions = {
-        ...(rate ? { difficulty: {
-          type: 'score', instructions: 'Rate the difficulty of the task.',
-          criteria: ['Direct lookup', 'Routine work', 'Coordinated changes', 'Expert analysis'],
-        }} : {}),
-        intent: { type: 'choice', criteria, instructions: 'Classify the request by intent.' },
-        blocker: { type: 'choice', criteria: blockers, instructions: 'Classify what blocks the request.' },
+export function routeQuestions(rate: boolean) {
+  return {
+    ...(rate ? { difficulty: {
+      type: 'score' as const, instructions: 'Rate the difficulty of the task.',
+      criteria: ['Direct lookup', 'Routine work', 'Coordinated changes', 'Expert analysis'],
+    }} : {}),
+    intent: { type: 'choice' as const, criteria, instructions: 'Classify the request by intent.' },
+    blocker: { type: 'choice' as const, criteria: blockers, instructions: 'Classify what blocks the request.' },
   };
+}
+
+async function decide(hint: string, key: string, questions: ReturnType<typeof routeQuestions>, ipcTimeout: number, escalationFloor?: number): Promise<string | null> {
   if (process.send) {
-    // Pi owns credentials and the authenticated provider registry. One call per run.
+    // Escalation consent stays on IPC, outside the provider request.
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { process.off('message', receive); reject(new Error('timeout')); }, ipcTimeout);
       function receive(reply: unknown) {
@@ -71,7 +78,7 @@ async function decide(hint: string, key: string, rate: boolean, ipcTimeout: numb
         resolve(Buffer.byteLength(raw) <= 65536 ? raw : null);
       }
       process.once('message', receive);
-      process.send!({classify:{state:{public_hint:hint}, questions}});
+      process.send!({escalationFloor, classify:{state:{public_hint:hint}, questions}});
     });
   }
   const url = new URL(process.env.JEV_URL!);
@@ -140,8 +147,14 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
   const start = performance.now();
   let raw: string | null;
   let scoreConfidence: unknown;
+  // Only the Pi adapter normalizes binary decisions. Never feed an experimental
+  // question set into apply, or replace a requested legacy difficulty score.
+  const observe = !!process.send && mode === 'shadow' && policy.step_battery === true && policy.rate_difficulty !== true;
+  const questions = observe ? {...routeQuestions(false), ...batteryProbe(hint).questions} : routeQuestions(policy.rate_difficulty === true);
   try {
-    raw = await decide(hint, key, policy.rate_difficulty === true, (limits?.timeoutMs ?? 4800) + 200);
+    const escalationFloor = mode === 'apply' && shadow_reviewed === true && policy.allow_escalation === true
+      ? Math.max(floor, limits?.threshold ?? 0) : undefined;
+    raw = await decide(hint, key, questions, (limits?.timeoutMs ?? 4800) + 200, escalationFloor);
   } catch {
     return keep('request_failed');
   } finally {
@@ -151,6 +164,10 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
     if (raw === null) return keep('invalid_response');
     const { answers, usage, classifier }: Decision = JSON.parse(raw);
     if (process.send && typeof classifier === 'string') log.classifier = classifier;
+    if (observe) {
+      const signals = answers as unknown as Parameters<typeof readBattery>[0];
+      log.battery = {...readBattery(signals,hint), scores:batteryScores(signals,hint)};
+    }
     const score = answers.difficulty?.score;
     if (policy.rate_difficulty === true && typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 3) {
       log.proposed_difficulty = score;

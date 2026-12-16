@@ -1,5 +1,6 @@
 import type { Catalog } from "../../flow/ladder.ts";
 import { efforts, type Effort } from '../../flow/types.ts';
+import { classifyRoute } from './cascade.ts';
 import { classify } from '../lib/classifier.ts';
 import { preview, classifierConfig, featureConfig } from '../lib/classifier-config.ts';
 import { applied } from '../lib/classifier-stats.ts';
@@ -51,8 +52,12 @@ async function controller(path: string, ctx: ExtensionContext, input: object, pr
       const timeout = AbortSignal.timeout(feature.timeoutMs);
       let reply: object = { failed: true };
       try {
-        const {key, result} = await classify(ctx, message.classify as Parameters<typeof classify>[1],
-          AbortSignal.any([timeout, ...[signal, ctx.signal].filter((s): s is AbortSignal => !!s)]), 'orchestrator');
+        const request = message.classify as Parameters<typeof classify>[1];
+        const deadline = AbortSignal.any([timeout, ...[signal, ctx.signal].filter((s): s is AbortSignal => !!s)]);
+        const floor = 'escalationFloor' in message ? message.escalationFloor : undefined;
+        const {key, result} = typeof floor === 'number' && limits?.mode === 'on'
+          ? await classifyRoute(ctx, request, deadline, floor)
+          : await classify(ctx, request, deadline, 'orchestrator');
         child.once('message', (ack: unknown) => {
           if (ack && typeof ack === 'object' && 'applied' in ack && ack.applied === true) applied('orchestrator');
         });

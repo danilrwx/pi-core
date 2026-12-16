@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { calibrate, cascade, dataset, decode } from '../extensions/classifier/benchmark.ts';
+import { calibrate, cascade, dataset, decode, policyCases, ruleDecision, consensus, directCases, rankingProbe, memoryPairs } from '../extensions/classifier/benchmark.ts';
+import { rankingCases } from '../extensions/classifier/ranking-cases.ts';
 import { features } from '../extensions/lib/classifier-config.ts';
 
 test('benchmark requests are distinct, balanced, and exclude labels and split metadata', () => {
@@ -51,4 +52,71 @@ test('cascade uses paired validation scores only, with no imputation for missing
   assert.equal(sim.scores.size,3);
   assert.equal(sim.scores.get(b)?.strength,0.1);
   assert.deepEqual(sim.scores.get(c),{...score(0.9),ms:4});
+});
+
+test('policy replay uses disjoint balanced requests and skips only deterministic decisions', () => {
+  const all = [...dataset, ...policyCases];
+  assert.equal(new Set(all.map(c => JSON.stringify(c.request))).size,360);
+  assert.equal(new Set(all.map(c => c.id)).size,360);
+  for (const feature of features) {
+    const rows = policyCases.filter(c => c.feature === feature);
+    assert.equal(rows.length,20);
+    assert.equal(rows.filter(c => c.expected).length,10);
+    for (const c of rows) {
+      const decision = ruleDecision(c);
+      assert.equal(ruleDecision({...c, expected:!c.expected}),decision);
+      if (feature === 'background' || feature === 'output') assert.equal(decision,c.expected);
+      else if (feature === 'skills') assert.notEqual(decision,true);
+      else assert.equal(decision,undefined);
+    }
+  }
+  assert.equal(policyCases.filter(c => ruleDecision(c) !== undefined).length,49);
+});
+
+test('direct comparison uses 80 semantic probes plus 40 balanced unseen passage selections', () => {
+  assert.equal(directCases.length,120);
+  assert.equal(new Set(directCases.map(c => c.id)).size,120);
+  assert.equal(new Set([...policyCases,...dataset,...directCases].map(c => JSON.stringify(c.request))).size,400);
+  assert.ok(directCases.every(c => c.split === 'validation' && !['background','output'].includes(c.feature)));
+  for (const feature of ['memory','sessions']) {
+    const rows = rankingCases.filter(c => c.feature === feature);
+    for (const label of [null,0,1,2]) assert.equal(rows.filter(c => c.expected === label).length,5);
+    for (const row of rows) {
+      const {request} = rankingProbe(row);
+      assert.deepEqual(request.state,{query:row.query});
+      assert.deepEqual(request,rankingProbe({...row,id:'other',expected:row.expected === null ? 1 : null}).request);
+      assert.equal(new Set(row.candidates).size,3);
+      for (const shift of [0,1,2]) {
+        const q = rankingProbe(row,shift).request.questions.pick;
+        assert.equal(q.type,'choice');
+        assert.equal(q.criteria.a,row.candidates[shift]);
+      }
+    }
+  }
+});
+
+test('consensus maps rotated labels back to passages and distinguishes missing from abstention', () => {
+  assert.equal(consensus(['a','c','b']),0);
+  assert.equal(consensus(['b','a','c']),1);
+  assert.equal(consensus(['c','b','a']),2);
+  assert.equal(consensus(['none']),null);
+  assert.equal(consensus(['a','a','a']),null);
+  assert.equal(consensus(['a',undefined,'b']),undefined);
+  assert.equal(consensus(['invalid']),undefined);
+});
+
+test('hard pairs change question format without leaking passage position or gold labels', () => {
+  const pairs = rankingCases.filter(c => c.feature === 'memory').flatMap(memoryPairs);
+  assert.equal(pairs.length,60);
+  assert.equal(pairs.filter(p => p.original.expected).length,15);
+  for (const {original,reformatted} of pairs) {
+    assert.equal(original.expected,reformatted.expected);
+    assert.equal(original.id,reformatted.id);
+    assert.equal(original.request.questions.c0.type,'bool');
+    const q = reformatted.request.questions.pick;
+    assert.equal(q.type,'choice');
+    const state = original.request.state as {query:string; candidates:{description:string}[]};
+    assert.deepEqual(reformatted.request.state,{query:state.query});
+    assert.equal(q.criteria.a,state.candidates[0].description);
+  }
 });

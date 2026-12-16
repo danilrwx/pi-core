@@ -8,7 +8,8 @@ export type MemoryScope = "global" | "project";
 export type MemoryType = "feedback" | "project" | "reference" | "user";
 export interface Memory {
   id: string;
-  text: string;
+  text: string; // For conditional rules the Markdown body is the lesson.
+  trigger?: string;
   description: string;
   tags: string[];
   type: MemoryType;
@@ -85,6 +86,7 @@ function parseFrontmatter(raw: string, file: string, scope: MemoryScope): Memory
   const front = match ? match[1] : "";
   let name = basename(file, ".md");
   let description = "";
+  let trigger: string | undefined;
   let type: MemoryType = scope === "global" ? "user" : "project";
   let modified = new Date(0).toISOString();
   let originSessionId: string | undefined;
@@ -110,11 +112,13 @@ function parseFrontmatter(raw: string, file: string, scope: MemoryScope): Memory
     const [, key, value] = top;
     if (key === "name") name = parseScalar(value) || name;
     else if (key === "description") description = parseScalar(value);
+    else if (key === "trigger") trigger = clean(parseScalar(value), MAX_DESCRIPTION, "trigger");
   }
   return {
     id: name.replace(/[^a-zA-Z0-9._-]/g, "-"),
     text: body.slice(0, MAX_TEXT),
-    description: (description || body.split("\n")[0]).replace(/\s+/g, " ").slice(0, MAX_DESCRIPTION),
+    ...(trigger ? { trigger } : {}),
+    description: (description || trigger || body.split("\n")[0]).replace(/\s+/g, " ").slice(0, MAX_DESCRIPTION),
     tags: [...new Set(tags)].slice(0, MAX_TAGS),
     type,
     scope,
@@ -129,6 +133,7 @@ function serialize(memory: Memory): string {
     "---",
     `name: ${yamlString(memory.id)}`,
     `description: ${yamlString(memory.description)}`,
+    ...(memory.trigger ? [`trigger: ${yamlString(memory.trigger)}`] : []),
     "metadata:",
     "  node_type: memory",
     `  type: ${memory.type}`,
@@ -176,12 +181,13 @@ export async function loadAll(cwd: string): Promise<Memory[]> {
 }
 
 export async function addMemory(cwd: string, input: {
-  text: unknown; tags?: unknown; scope?: unknown; description?: unknown; type?: unknown; id?: unknown; importedFrom?: string;
+  text: unknown; trigger?: unknown; tags?: unknown; scope?: unknown; description?: unknown; type?: unknown; id?: unknown; importedFrom?: string;
 }): Promise<{ memory: Memory; duplicate: boolean }> {
   const scope: MemoryScope = input.scope === "global" ? "global" : "project";
   const text = cleanText(input.text, MAX_TEXT);
   const tags = cleanTags(input.tags);
-  const description = input.description === undefined ? clean(text.split("\n")[0], MAX_DESCRIPTION, "description") : clean(input.description, MAX_DESCRIPTION, "description");
+  const trigger = input.trigger === undefined ? undefined : clean(input.trigger, MAX_DESCRIPTION, "trigger");
+  const description = input.description === undefined ? clean(trigger ?? text.split("\n")[0], MAX_DESCRIPTION, "description") : clean(input.description, MAX_DESCRIPTION, "description");
   const type: MemoryType = ["feedback", "project", "reference", "user"].includes(String(input.type))
     ? input.type as MemoryType : scope === "global" ? "user" : "project";
   const dir = scopeDir(scope, cwd);
@@ -189,18 +195,18 @@ export async function addMemory(cwd: string, input: {
   let result: { memory: Memory; duplicate: boolean } | undefined;
   await withFileMutationQueue(target, async () => {
     const existing = await loadDir(dir, scope);
-    const duplicate = existing.find((memory) => memory.text.toLowerCase() === text.toLowerCase());
+    const duplicate = existing.find((memory) => memory.text.toLowerCase() === text.toLowerCase() && memory.trigger?.toLowerCase() === trigger?.toLowerCase());
     if (duplicate) { result = { memory: duplicate, duplicate: true }; return; }
     if (existing.length >= MAX_MEMORIES) throw new Error(`Memory limit reached (${MAX_MEMORIES} per scope); forget something first`);
     const now = new Date().toISOString();
     let id = typeof input.id === "string" && input.id.trim()
       ? input.id.trim().replace(/[^a-zA-Z0-9._-]/g, "-").replace(/^-+|-+$/g, "").slice(0, 80)
-      : slug(text, `memory-${randomBytes(3).toString("hex")}`);
+      : slug(trigger ?? text, `memory-${randomBytes(3).toString("hex")}`);
     if (!id) id = `memory-${randomBytes(3).toString("hex")}`;
     const used = new Set(existing.map((memory) => memory.id));
     if (used.has(id)) id = `${id}-${randomBytes(2).toString("hex")}`;
     const memory: Memory = {
-      id, text, description, tags, type, scope, createdAt: now, updatedAt: now,
+      id, text, description, tags, type, scope, ...(trigger ? {trigger} : {}), createdAt: now, updatedAt: now,
       ...(input.importedFrom ? { importedFrom: input.importedFrom } : {}),
     };
     await atomic(join(dir, `${id}.md`), serialize(memory));
@@ -216,7 +222,7 @@ export function searchMemories(memories: Memory[], query: string, limit = 8): Me
   if (!needle) return [];
   const tokens = [...new Set(needle.split(/[^\p{L}\p{N}_-]+/u).filter((token) => token.length >= 2))];
   const scored = memories.map((memory) => {
-    const haystack = `${memory.text} ${memory.description} ${memory.tags.join(" ")} ${memory.type}`.toLowerCase();
+    const haystack = `${memory.trigger ?? ""} ${memory.text} ${memory.description} ${memory.tags.join(" ")} ${memory.type}`.toLowerCase();
     let score = haystack.includes(needle) ? 10 : 0;
     for (const token of tokens) if (haystack.includes(token)) score += 1;
     return { memory, score };
@@ -271,10 +277,10 @@ export async function importClaude(cwd: string): Promise<number> {
       const sameId = existing.find((entry) => entry.id === memory.id);
       if (sameId) {
         const unchanged = sameId.text === memory.text && sameId.description === memory.description &&
-          sameId.type === memory.type && sameId.tags.join("\0") === memory.tags.join("\0");
+          sameId.trigger === memory.trigger && sameId.type === memory.type && sameId.tags.join("\0") === memory.tags.join("\0");
         if (unchanged) continue;
         const updated: Memory = {
-          ...sameId, text: memory.text, description: memory.description, tags: memory.tags,
+          ...sameId, trigger: memory.trigger, text: memory.text, description: memory.description, tags: memory.tags,
           type: memory.type, updatedAt: memory.updatedAt, importedFrom: "claude",
           ...(memory.originSessionId ? { originSessionId: memory.originSessionId } : {}),
         };
@@ -282,7 +288,7 @@ export async function importClaude(cwd: string): Promise<number> {
         changed++;
         continue;
       }
-      const sameText = existing.find((entry) => entry.text.toLowerCase() === memory.text.toLowerCase());
+      const sameText = existing.find((entry) => entry.text.toLowerCase() === memory.text.toLowerCase() && entry.trigger?.toLowerCase() === memory.trigger?.toLowerCase());
       if (sameText) continue;
       if (existing.length >= MAX_MEMORIES) break;
       const stored: Memory = { ...memory, importedFrom: "claude" };

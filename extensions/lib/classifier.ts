@@ -78,6 +78,13 @@ export async function classify(ctx: ExtensionContext, request: ClassifierContext
   return run(ctx, request, signal, classifiers(ctx,feature),feature);
 }
 
+// Only the managed Unix-socket worker may receive the user's skill query.
+// A registered model, even one named "local", must never see this request.
+export function classifyLocalSkills(ctx: ExtensionContext, request: ClassifierContext, signal: AbortSignal) {
+  const targets = classifiers(ctx, 'skills', 'local').filter(t => t.local);
+  return run(ctx, request, signal, targets, 'skills');
+}
+
 // Comparison probes pin one target and never follow a provider fallback chain.
 export type Target = ReturnType<typeof classifiers>[number];
 export function probeClassifier(ctx: ExtensionContext, request: ClassifierContext, signal: AbortSignal, target: Target) {
@@ -105,7 +112,7 @@ async function run(ctx: ExtensionContext, request: ClassifierContext, signal: Ab
         try {
           const result = await bounded(classifyLocal(local, request, signal),signal);
           record(result);
-          if (result.stopReason === 'stop') return {key, result};
+          if (result.stopReason === 'stop') return {key, result, managedLocal: true};
         } catch { /* No replay on ambiguous local failures. */ }
         if (!signal.aborted) classifierError(ctx, 'Local classifier failed; check /classifier status', feature);
         throw new Error('Local classification failed');

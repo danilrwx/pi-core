@@ -13,11 +13,40 @@ export default function classifier(pi: ExtensionAPI) {
   recommendSkills(pi);
   pi.on('session_shutdown', async () => { await stopLocal(); });
   pi.registerCommand('classifier', {
-    description: 'Select a classifier or ordered fallback list: /classifier [status|auto|local|provider/model,...|feature NAME MODE [ORDER]|compare ORDER|validate ORDER|benchmark [PROVIDER]]',
+    description: 'Select a classifier or ordered fallback list: /classifier [status|auto|local|provider/model,...|feature NAME MODE [ORDER]|compare ORDER|validate ORDER|benchmark [all|quantiles [PROVIDER [FIRST]]|battery [PROVIDER [FIRST]]|prompts [PROVIDER [FIRST]]|tasks|context|skills|policy|mu [PROVIDER]|distill PROVIDER|direct [PROVIDER]|PROVIDER]]',
     async handler(args, ctx) {
       const config = classifierConfig();
       if (!config) return classifierError(ctx, 'Invalid classifier.json');
       let choice: string | undefined = args.trim();
+      const probe = /^benchmark\s+(prompts|battery|quantiles)(?:\s|$)/.exec(choice);
+      if (probe) {
+        const {benchmarkPrompts} = await import('./prompt-benchmark.ts');
+        return benchmarkPrompts(ctx,choice.slice(probe[0].length).trim(),config.timeoutMs ?? 2500,probe[1] === 'quantiles' ? 'quantiles' : probe[1] === 'battery' ? 'battery' : 'prompts');
+      }
+      if (choice === 'benchmark tasks' || choice === 'benchmark all') {
+        const {taskReport, operationsReport, benchmarkIntent} = await import('./task-benchmark.ts');
+        ctx.ui.notify(taskReport(), 'info');
+        await benchmarkIntent(ctx);
+        if (choice === 'benchmark tasks' || ctx.signal?.aborted) return;
+        ctx.ui.notify(operationsReport(), 'info');
+      }
+      if (choice === 'benchmark context' || choice === 'benchmark all') {
+        const {benchmarkContext} = await import('./context-benchmark.ts');
+        await benchmarkContext(ctx);
+        if (choice === 'benchmark context' || ctx.signal?.aborted) return;
+      }
+      if (choice === 'benchmark skills' || choice === 'benchmark all') {
+        const {benchmarkSkills} = await import("./skill-benchmark.ts");
+        return benchmarkSkills(ctx,pi.getCommands().filter(c => c.source === "skill"));
+      }
+      if (/^benchmark\s+mu(?:\s|$)/.test(choice)) {
+        const {compareMu} = await import("./mu.ts");
+        return compareMu(ctx,choice.replace(/^benchmark\s+mu/, "").trim(),config.timeoutMs ?? 2500);
+      }
+      if (/^benchmark\s+distill(?:\s|$)/.test(choice)) {
+        const {distill} = await import("./distill.ts");
+        return distill(ctx,choice.replace(/^benchmark\s+distill/, "").trim(),config.timeoutMs ?? 2500);
+      }
       if (/^benchmark(?:\s|$)/.test(choice)) return benchmark(ctx, choice.slice(9).trim(), config.timeoutMs ?? 2500);
       if (/^(compare|validate)(?:\s|$)/.test(choice)) {
         const [action,...rest] = choice.split(/\s+/);
@@ -69,7 +98,9 @@ export default function classifier(pi: ExtensionAPI) {
       if (choice === 'status') ctx.ui.notify(features.map(f => {
         const policy = featureConfig(f,config);
         const state = policy.mode === 'auto' ? (preview(f,policy.mode) ? 'auto (preview)' : 'auto (active)') : policy.mode;
-        return f + ': ' + (f === 'orchestrator' && !config.features?.orchestrator ? 'plan' : state) + ' · ' + policy.order.join(' → ');
+        const route = policy.order[0] === 'local' && (f === 'background' || f === 'output')
+          ? 'rules/local' + (f === 'output' ? ' (bash); LSP: ' + policy.order.join(' → ') : '') : policy.order.join(' → ');
+        return f + ': ' + (f === 'orchestrator' && !config.features?.orchestrator ? 'plan' : state) + ' · ' + route;
       }).join('\n'), 'info');
       const active = classifiers(ctx);
       if (!active.length) return classifierError(ctx, 'No configured classifier is available');

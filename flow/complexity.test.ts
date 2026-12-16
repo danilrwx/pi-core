@@ -16,5 +16,5 @@ test('risk, scope and a repair raise the tier independently', () => {
   assert.equal(assess({...run, plan:{risk_review:true}}, 'review').tier, 'strong');
   const contract = {requirements:[], scope:{write:['a','b','c'], environments:['local']}, checks:[]};
   assert.equal(assess({...run, contract}, 'executor').tier, 'strong');
-  assert.deepEqual(assess({...run, attempt:2}, 'executor'), {tier:'strong', difficulty:3, reasons:['executor','repair']});
+  assert.deepEqual(assess({...run, attempt:2}, 'executor'), {tier:'strong', difficulty:3, reasons:['executor','repair'], level:'expert', profile:{kind:'research',level:'trivial',delegation:'none',difficulty:0,proposed:3}});
 });

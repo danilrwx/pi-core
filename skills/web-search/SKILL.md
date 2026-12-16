@@ -1,6 +1,6 @@
 ---
 name: web-search
-description: Web search using Jina Search API. Returns search results with titles, URLs, and descriptions. Use for finding documentation, facts, current information, or any web content. Lightweight, no browser required.
+description: "Search the public web for current facts, sources, release notes and official documentation. Not for local code search or interacting with a page. Поиск в интернете: найти источники, свежие данные и документацию."
 ---
 
 # Web Search

@@ -167,3 +167,26 @@ test('difficulty shares the single authorized call and cannot apply in shadow', 
   t.data.answers.difficulty.score = 7;
   assert.equal((await route(plan, {...apply, rate_difficulty:true}))[1].difficulty, null);
 });
+
+nodeTest('only reviewed apply with separate escalation consent can authorize a second opinion over IPC', async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(process,'send');
+  t.after(() => {
+    if (descriptor) Object.defineProperty(process,'send',descriptor);
+    else Reflect.deleteProperty(process,'send');
+  });
+  const messages: {escalationFloor?:number; classify:{state:object}}[] = [];
+  Object.defineProperty(process,'send',{configurable:true,value:(message:typeof messages[number]) => {
+    messages.push(message);
+    queueMicrotask(() => process.emit('message',{answers:{intent:{choice:'research',confidence:1},blocker:{choice:'none',confidence:1}}},undefined));
+  }});
+  const limits = {mode:'on' as const,threshold:0.85,timeoutMs:1000};
+  const consent = {...apply,allow_escalation:true};
+  await route(plan,apply,limits);
+  await route(plan,{...consent,shadow_reviewed:false},limits);
+  await route(plan,consent,{...limits,mode:'shadow'});
+  await route(plan,consent,limits);
+  await route(plan,{...consent,confidence_floor:0.95},limits);
+  await route({...plan,ambiguous:false},consent,limits);
+  assert.deepEqual(messages.map(m => m.escalationFloor),[undefined,undefined,undefined,0.85,0.95]);
+  for (const m of messages) assert.deepEqual(m.classify.state,{public_hint:plan.public_hint});
+});

@@ -1,6 +1,6 @@
 ---
 name: tmux
-description: "Remote control tmux sessions for interactive CLIs (python, gdb, etc.) by sending keystrokes and scraping pane output."
+description: "Control tmux panes and windows: send-keys, capture-pane, list-panes, target a session:window.pane or a private socket. Not for Zellij. Управлять панелями терминала, отправить клавиши или прочитать вывод."
 license: Vibecoded
 ---
 

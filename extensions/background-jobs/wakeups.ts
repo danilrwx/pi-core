@@ -1,7 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { classify } from "../lib/classifier.ts";
-import { featureConfig, preview as isPreview } from "../lib/classifier-config.ts";
-import { applied } from "../lib/classifier-stats.ts";
+import { featureConfig, policyKey, preview as isPreview } from "../lib/classifier-config.ts";
+import { applied, measured, observed } from "../lib/classifier-stats.ts";
+import { routineChoice } from "../lib/routine-rules.ts";
 
 // A command that already selects events is a watch, not a stream of routine updates.
 // This check is local only: never send commands, descriptions, paths or stdout to Jev.
@@ -56,17 +57,28 @@ export function monitorWakeups(
     const shadow = isPreview("background", config.mode);
     if (shadow) send(lines, dropped);
 
+    const apply = (choice: string) => {
+      if (choice === "progress") progress();
+      else if (choice === "collect") collected += lines.length;
+      else if (choice !== "ignore") return send(lines, dropped);
+      applied("background", { avoidedWakeups: 1 });
+    };
+    if (config.order[0] === "local") {
+      const start = performance.now();
+      const choice = routineChoice(state);
+      measured("background", "rules/local", performance.now() - start, true, 0);
+      if (!shadow) return apply(choice);
+      observed("background", policyKey("background"));
+      return preview(choice);
+    }
+
     const controller = new AbortController();
     const finish = (choice = "attention") => {
       if (controller.signal.aborted) return;
       clearTimeout(timer);
       pending = undefined;
       controller.abort();
-      if (shadow) return;
-      if (choice === "progress") progress();
-      else if (choice === "collect") collected += lines.length;
-      else if (choice !== "ignore") return send(lines, dropped);
-      applied("background", { avoidedWakeups: 1 });
+      if (!shadow) apply(choice);
     };
     pending = () => finish();
     // Do not rely on a provider observing cancellation or settling its promise.

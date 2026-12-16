@@ -53,7 +53,7 @@ async function excerpts(ctx: ExtensionContext, messages: Message[], question: st
 			new Promise<undefined>(resolve => deadline.addEventListener("abort", () => resolve(undefined), { once: true })),
 		]);
 		if (!response || deadline.aborted || featureConfig("sessions").mode !== config.mode) return;
-		const selected = plan.select(response.result.answers, config.threshold);
+		const selected = plan.select(response.result.answers, config.threshold, response.managedLocal);
 		const saved = selected ? fullLength - selected.length : 0;
 		if (shadow) {
 			ctx.ui?.notify?.(saved > 0 ? `Session retrieval (shadow): would save ${saved} characters.` :

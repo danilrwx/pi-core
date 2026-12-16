@@ -31,6 +31,7 @@ export interface ExecutorReply {
 export const efforts = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = typeof efforts[number];
 export interface Plan {
+  task_profile?: Parameters<typeof assess>[0]['plan']['task_profile'];
   effort?: Effort;
   cwd: string;
   intent: string;
