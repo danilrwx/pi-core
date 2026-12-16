@@ -1,0 +1,13 @@
+diff --git a/feed.mjs b/feed.mjs
+new file mode 100644
+--- /dev/null
++++ b/feed.mjs
+@@ -0,0 +1,8 @@
++// Input rows have unique non-negative integer IDs, already sorted ascending.
++// A cursor is the final ID returned by the preceding page. Size is positive.
++export function page(rows, cursor, size) {
++  const available = rows.filter(row => cursor == null || row.id >= cursor);
++  const items = available.slice(0, size);
++  const next = available.length > size ? items.at(-1).id : null;
++  return { items, next };
++}

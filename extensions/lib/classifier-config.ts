@@ -6,7 +6,7 @@ import { isJevModel, isJevProvider } from '../../flow/jev.ts';
 import { join } from 'node:path';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 
-export const features = ['output','memory','background','sessions','skills','orchestrator'] as const;
+export const features = ['output','memory','background','skills','orchestrator'] as const;
 export type Feature = typeof features[number];
 export type Mode = 'auto' | 'off' | 'shadow' | 'on';
 interface FeatureOptions { mode: Mode; order?: string[]; threshold?: number; timeoutMs?: number }
@@ -46,6 +46,8 @@ function validate(value: unknown): ClassifierConfig {
   if (!c.order.every(validTarget)) throw new Error('Expected Jev provider or model');
   if (c.features !== undefined) {
     if (!c.features || typeof c.features !== 'object' || Array.isArray(c.features)) throw new Error('Invalid classifier features');
+    // Profiles created before session retrieval was retired still contain this key.
+    Reflect.deleteProperty(c.features, 'sessions');
     for (const [name, value] of Object.entries(c.features)) {
       const opts = typeof value === 'string' ? {mode:value} : value;
       if (!features.includes(name as Feature) || !opts || !['auto','off','shadow','on'].includes(opts.mode) ||

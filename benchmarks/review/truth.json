@@ -1,0 +1,18 @@
+[
+  {
+    "id": "cart",
+    "files": ["cart.mjs", "checkout.mjs"],
+    "issues": [
+      {"id":"tier", "file":"cart.mjs", "line":6, "reason":"The five-unit guard also catches ten or more units. Ten items at 100 cents cost 900 instead of 800."},
+      {"id":"zero", "file":"checkout.mjs", "line":5, "reason":"An explicit zero quantity falls back to one, charging for an empty line."}
+    ]
+  },
+  {
+    "id": "feed",
+    "files": ["feed.mjs"],
+    "issues": [
+      {"id":"cursor", "file":"feed.mjs", "line":4, "reason":"An inclusive lower bound repeats the previous final ID. With IDs 1 and 2, size one, the next cursor stays at 1 forever."}
+    ]
+  },
+  {"id":"bounds", "files":["bounds.mjs"], "issues":[]}
+]

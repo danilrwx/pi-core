@@ -237,11 +237,6 @@
           "modified": true
         },
         {
-          "path": "extensions/sessions/handoff.ts",
-          "sha256": "ea22c2a52433e2d446fdac9b2159579aa2cc09d1c952d86eddbf864e3027fd09",
-          "modified": true
-        },
-        {
           "path": "extensions/code-intelligence/lsp-entry.ts",
           "sha256": "21e1f6dd989cce9759cb629c8e3a6099ed519a834b778d4c1ecc81d5e0756139",
           "modified": false
@@ -260,16 +255,6 @@
           "path": "extensions/lib/lsp-core.ts",
           "sha256": "7d41a031baea70a5bde536ae2fddbebfe7348f4382c39631f5c33c4f6faee1f6",
           "modified": true
-        },
-        {
-          "path": "extensions/sessions/query.ts",
-          "sha256": "d6f0863da10b4aa2df923326b25d70c41e2ca52b3f494a184fe2bfd7f5ad526a",
-          "modified": true
-        },
-        {
-          "path": "skills/session-query/SKILL.md",
-          "sha256": "0ebef746e40a605bc32be92b42f2000da12b3bdbb7ad4734713ad6ff2c1cfb51",
-          "modified": false
         }
       ]
     }

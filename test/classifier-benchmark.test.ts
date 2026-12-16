@@ -8,13 +8,13 @@ import { benchmark, dataset, decode } from '../benchmarks/jev/benchmark.ts';
 import { features } from '../extensions/lib/classifier-config.ts';
 
 test('Jev probes are distinct and never include labels in the request envelope', () => {
-  assert.equal(dataset.length,160);
-  assert.equal(new Set(dataset.map(c => JSON.stringify(c.request))).size,160);
+  assert.equal(dataset.length,120);
+  assert.equal(new Set(dataset.map(c => JSON.stringify(c.request))).size,120);
   for (const c of dataset) {
     assert.deepEqual(Object.keys(c.request).sort(),['questions','state']);
     assert.deepEqual(Object.keys(c.request.questions),[c.key]);
   }
-  for (const group of [...features,'memory ranking','sessions ranking']) {
+  for (const group of [...features,'memory ranking']) {
     const rows = dataset.filter(c => c.group === group);
     assert.equal(rows.length,20);
     if (typeof rows[0].expected === 'boolean') assert.equal(rows.filter(c => c.expected).length,10);
@@ -62,7 +62,7 @@ test('benchmark requires consent, honors cancellation and stops on provider fail
   consent = true;
   await benchmark(ctx);
   assert.deepEqual(calls,['openrouter']);
-  assert.match(notices.at(-1)!,/0\/160 answered, 1 attempted.*Provider cost unavailable/s);
+  assert.match(notices.at(-1)!,/0\/120 answered, 1 attempted.*Provider cost unavailable/s);
   controller.abort();
   await benchmark(ctx,'flant');
   assert.equal(calls.length,1);

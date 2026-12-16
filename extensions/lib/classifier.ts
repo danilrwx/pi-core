@@ -34,7 +34,7 @@ export function classifiers(ctx: ExtensionContext, feature?: Feature, only?: str
     return [{ model, key: `${provider}/${model.id}` }];
   });
   // Resolve availability first, but never replay these payloads to a second provider.
-  return feature === 'memory' || feature === 'sessions' || feature === 'skills' ? targets.slice(0, 1) : targets;
+  return feature === 'memory' || feature === 'skills' ? targets.slice(0, 1) : targets;
 }
 
 // Providers may ignore AbortSignal. Stop waiting locally without replaying the request.

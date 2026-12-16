@@ -10,9 +10,10 @@ const fields = ['id', 'role', 'goal', 'dependsOn', 'write'];
 const roles = new Set<Task['role']>(['explorer', 'reviewer', 'worker', 'tester']);
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 
-export function parseTasks(reply: string, writable: string[]): Task[] {
+export function parseTasks(reply: string, writable: string[], max = 8): Task[] {
+  if (!Number.isSafeInteger(max) || max < 1) throw new Error('Invalid task limit');
   const tasks: Task[] = JSON.parse(reply);
-  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > 8) throw new Error('Expected 1 to 8 tasks');
+  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > max) throw new Error(`Expected 1 to ${max} tasks`);
   const byId = new Map<string, Task>();
   const unclaimed = new Set(writable);
   for (const task of tasks) {
@@ -53,20 +54,38 @@ export function parseTasks(reply: string, writable: string[]): Task[] {
 }
 
 export async function runTasks<T>(tasks: Task[], run: (task: Task, dependencies: Map<string, T>, signal: AbortSignal) => Promise<T>,
-  signal: AbortSignal, concurrency = 3): Promise<Map<string, T>> {
-  if (![1,2,3].includes(concurrency)) throw new Error('Invalid agent concurrency');
+  signal: AbortSignal, concurrency = 3,
+  isolated?: { failed(task: Task, error: unknown): void; skipped(task: Task, dependency: string): void },
+): Promise<Map<string, T>> {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > (isolated ? 5 : 3)) throw new Error('Invalid agent concurrency');
   const failure = new AbortController();
   const stop = AbortSignal.any([signal, failure.signal]);
   const results = new Map<string, T>();
   const pending = new Set(tasks);
   const running = new Set<Promise<void>>();
 
+  // A dependent cannot have started before its failed prerequisite finished.
+  function skipDependents(id: string) {
+    if (!isolated) return;
+    for (const task of pending) {
+      if (!task.dependsOn.includes(id)) continue;
+      pending.delete(task);
+      isolated.skipped(task, id);
+      skipDependents(task.id);
+    }
+  }
+
   async function execute(task: Task) {
     try {
       const dependencies = new Map(task.dependsOn.map(id => [id, results.get(id)!]));
-      results.set(task.id, await run(task, dependencies, stop));
+      const result = await run(task, dependencies, stop);
+      if (!stop.aborted) results.set(task.id, result);
     } catch (error) {
-      failure.abort(error);
+      if (!isolated) failure.abort(error);
+      else if (!stop.aborted) {
+        isolated.failed(task, error);
+        skipDependents(task.id);
+      }
     }
   }
 
@@ -83,6 +102,7 @@ export async function runTasks<T>(tasks: Task[], run: (task: Task, dependencies:
     await Promise.race(running);
   }
   await Promise.all(running);
-  stop.throwIfAborted();
+  // Delegation retains completed findings on cancellation; managed work is atomic.
+  if (!isolated) stop.throwIfAborted();
   return results;
 }

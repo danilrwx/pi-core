@@ -1,6 +1,6 @@
 export interface RankingCase {
   id: string;
-  feature: 'memory' | 'sessions';
+  feature: 'memory';
   query: string;
   candidates: string[];
   expected: number | null;
@@ -116,110 +116,6 @@ export const rankingCases: RankingCase[] = [
       'Постоянная база аналитики использует кодировку UTF-8.',
       'Временная база аналитики использует двоичную сортировку.',
       'При создании временной базы аналитики задаём кодировку UTF-16.',
-    ], 2],
-  ]),
-  ...group('sessions', 'en', [
-    ['pipelining', 'Why did we disable pipelining in the serial bridge?', [
-      'The serial bridge returned replies out of order when pipelining was enabled',
-      'The serial bridge disabled pipelining during the maintenance window',
-      'The network bridge disabled pipelining to reduce memory use',
-    ], 0],
-    ['manifest', 'Which step regenerated the asset manifest after minification?', [
-      'The inventory step generated the asset manifest before minification',
-      'The upload step copied the asset manifest after minification',
-      'The fingerprinting step rebuilt the asset manifest after minification',
-    ], 2],
-    ['notebook', 'What restored notebook execution after the interpreter upgrade?', [
-      'Clearing browser storage restored notebook previews after the interpreter upgrade',
-      'Registering the new kernel restored notebook execution after the interpreter upgrade',
-      'Restarting the interpreter restored notebook execution before the upgrade',
-    ], 1],
-    ['modem', 'Which modem setting reduced jitter on the upstream channel?', [
-      'Changing the modem buffer reduced jitter on the downstream channel',
-      'Changing the modem clock improved throughput on the upstream channel',
-      'We measured jitter on the upstream channel before touching the modem settings',
-    ], null],
-    ['shaders', 'What caused the shader compiler to fail on Linux?', [
-      'The shader compiler crashed on Windows because of an outdated driver',
-      'The shader compiler failed on Linux during the nightly build',
-      'A missing include directory broke shader compilation on Linux',
-    ], 2],
-    ['drift', 'Which tool detected drift between the two deployment manifests?', [
-      'The packaging script generated both deployment manifests',
-      'The reconciliation tool reported drift between the deployment manifests',
-      'The formatting tool corrected indentation in both deployment manifests',
-    ], 1],
-    ['transcoder', 'Which output container did we choose for the live transcoder?', [
-      'We picked WebM for the live transcoder output',
-      'We picked Matroska for the offline transcoder output',
-      'We added support for QuickTime input to the live transcoder',
-    ], 0],
-    ['localization', 'Why did the locale fallback fail for Portuguese?', [
-      'The locale fallback failed for French because the translation file was missing',
-      'The Portuguese locale fallback failed because the language alias was misspelled',
-      'The Portuguese locale fallback failed during the regional smoke test',
-    ], 1],
-    ['telemetry', 'Which collector dropped telemetry during the failover?', [
-      'The northern collector dropped telemetry before the failover',
-      'The southern collector buffered telemetry during the failover',
-      'The dashboard showed missing telemetry during the failover',
-    ], null],
-    ['fuse', 'How did we eliminate duplicate directory entries in the mounted filesystem?', [
-      'Resetting the directory cursor eliminated duplicate entries in the mounted filesystem',
-      'Sorting directory entries made duplicates easier to see in the mounted filesystem',
-      'Deduplicating filenames removed duplicate entries from the filesystem audit report',
-    ], 0],
-  ]),
-  ...group('sessions', 'ru', [
-    ['replication', 'Какую задержку репликации измерили после переключения узлов?', [
-      'До переключения узлов задержка репликации составляла минуту',
-      'После переключения узлов измерили задержку ответа в две секунды',
-      'Задержку репликации после переключения узлов решили измерить вечером',
-    ], null],
-    ['mapfile', 'Почему компоновщик пропустил секцию отладочных символов?', [
-      'Компоновщик пропустил секцию отладочных символов при финальной сборке',
-      'Ошибка в сценарии заставила компоновщик пропустить секцию отладочных символов',
-      'Упаковщик удалил секцию отладочных символов для экономии места',
-    ], 1],
-    ['stream', 'Как устранили обрывы потока при смене качества видео?', [
-      'Обрывы потока при смене качества видео заметили на планшете',
-      'При смене звуковой дорожки обрывы потока устранили перезапуском декодера',
-      'Синхронизация ключевых кадров устранила обрывы потока при смене качества видео',
-    ], 2],
-    ['broker', 'Кто подтвердил восстановление брокера после аварии?', [
-      'После аварии восстановление брокера подтвердила дежурная смена',
-      'После аварии команда платформы начала восстановление брокера',
-      'После учений восстановление брокера подтвердил отдел испытаний',
-    ], 0],
-    ['scroll', 'На какой платформе исправили рывки при горизонтальной прокрутке?', [
-      'На планшетах исправили рывки при вертикальной прокрутке',
-      'На телефонах воспроизвели рывки при горизонтальной прокрутке',
-      'На компьютерах проверили скорость горизонтальной прокрутки',
-    ], null],
-    ['ocr', 'Что повысило точность распознавания рукописных цифр?', [
-      'Увеличение контраста повысило точность распознавания печатных цифр',
-      'Пакетная обработка повысила скорость распознавания рукописных цифр',
-      'Выравнивание наклона повысило точность распознавания рукописных цифр',
-    ], 2],
-    ['sharding', 'На каком этапе разделили таблицу событий по регионам?', [
-      'Таблицу событий разделили по регионам при первичной загрузке',
-      'Таблицу клиентов разделили по регионам при переносе истории',
-      'Таблицу событий объединили по регионам при построении отчёта',
-    ], 0],
-    ['thermal', 'Какой порог температуры выбрали для отключения ускорителя?', [
-      'Для предупреждения о нагреве ускорителя выбрали порог семьдесят градусов',
-      'Для отключения процессора выбрали порог девяносто градусов',
-      'Порог отключения ускорителя обсудили после температурных испытаний',
-    ], null],
-    ['dependency', 'Какая зависимость мешала сборке под другую архитектуру?', [
-      'При сборке под другую архитектуру обновили библиотеку графики ради новых функций',
-      'Сборке под другую архитектуру мешала библиотека обработки звука',
-      'При запуске под другую архитектуру не загрузилась библиотека сети',
-    ], 1],
-    ['fragments', 'Как нашли причину потери фрагментов при передаче файлов?', [
-      'Потерю фрагментов при передаче файлов устранили повторной отправкой',
-      'Причину потери фрагментов при записи файлов нашли проверкой диска',
-      'Сравнение журналов отправителя и получателя выявило причину потери фрагментов при передаче файлов',
     ], 2],
   ]),
 ];

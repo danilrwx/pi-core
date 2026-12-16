@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti } from "./host.mjs";
-const { normalizeTodos, counts, summary } = await jiti.import("../extensions/todo/state.ts");
-const { trackFlow, FLOW_PROGRESS } = await jiti.import('../extensions/lib/flow-progress.ts');
+const { normalizeTodos, counts, summary, readProgress } = await jiti.import("../extensions/todo/state.ts");
+const { trackFlow, FLOW_PROGRESS, FLOW_CANCEL } = await jiti.import('../extensions/lib/flow-progress.ts');
 const { todoLines, flowLines } = await jiti.import("../extensions/todo/view.ts");
 const plugin = await jiti.import("../extensions/todo/index.ts");
 
@@ -13,7 +13,7 @@ function harness(branch = [], sessionId = "s1") {
   const tools = new Map(), commands = new Map(), shortcuts = new Map(), handlers = new Map();
   const entries = [], widgets = new Map(), notices = [];
   const pi = {
-    events: {on(name,fn) { handlers.set(name,fn); }},
+    events: {on(name,fn) { handlers.set(name,fn); }, emit(name,data) { handlers.get(name)?.(data); }},
     registerTool(tool) { tools.set(tool.name, tool); },
     registerCommand(name, command) { commands.set(name, command); },
     registerShortcut(key, shortcut) { shortcuts.set(key, shortcut); },
@@ -74,7 +74,7 @@ test("panel shows glyphs, active label, overflow and collapsed state", () => {
   assert.match(capped.at(-1), /\+2 more \(1 completed, 1 other\)/);
   const collapsed = todoLines(todos, { theme, width: 80, collapsed: true });
   assert.equal(collapsed.length, 1);
-  assert.match(collapsed[0], /ctrl\+shift\+t expand/);
+  assert.match(collapsed[0], /alt\+t expand/);
   assert.deepEqual(todoLines([], { theme }), []);
 });
 
@@ -123,7 +123,7 @@ test("/todos clear, collapse shortcut and argument completions work", async () =
   await h.call({ todos: [{ content: "A", status: "pending" }] });
   await h.command("collapse");
   assert.equal(h.render().length, 1);
-  h.shortcuts.get("ctrl+shift+t").handler();
+  h.shortcuts.get("alt+t").handler();
   assert.ok(h.render().length > 1);
   await h.command("clear");
   assert.equal(h.entries.at(-1).data.todos.length, 0);
@@ -273,4 +273,160 @@ test('one compact header and live task details with the actual model, full goal 
   assert.doesNotMatch(view(),/\x1b\[31m/);
   overlay.handleInput('q');
   assert.ok(closed);
+});
+
+test('terminal parent todos do not imply completed reviews; parent follow-up preserves blocked evidence',async t=>{
+  const h=harness();
+  await h.emit('session_start');
+  t.after(()=>h.emit('session_shutdown'));
+  const todos=[{content:'Report',status:'completed'}];
+  await h.call({todos});
+  const flow=trackFlow('s1','delegate',data=>h.handlers.get(FLOW_PROGRESS)(data));
+  flow.task('tests','tester','blocked',{summary:'Missing file'});
+  flow.task('risk','reviewer','completed',{summary:'Done'});
+  flow.finish('partial','Missing file');
+  assert.match(h.render().join(' '),/Incomplete review · Agents 1\/2/);
+  await h.call({todos,agentFollowup:'Checked a.ts:24; coverage still unknown'});
+  assert.match(h.render().join(' '),/Parent follow-up · Agents 1\/2/);
+  await h.command('');
+  assert.match(h.notices.at(-1).message,/Checked a.ts:24/);
+  assert.match(h.notices.at(-1).message,/tester · blocked/);
+});
+
+async function monitor(h) {
+  const cancelled = [];
+  h.pi.events.on(FLOW_CANCEL, data => cancelled.push(data));
+  let overlay, closed = false;
+  h.context.ui.custom = fn => { overlay = fn({...tui,terminal:{rows:32}},theme,{},()=>{closed=true;}); };
+  await h.command('');
+  const view = () => overlay.render(80).join('\n');
+  const key = input => { overlay.handleInput(input); return view(); };
+  view();
+  return {cancelled, view, key, closed:()=>closed};
+}
+
+test('monitor selects by ID, tracks live tools, files and cumulative usage, and returns to manual tasks', async t => {
+  const h = harness();
+  await h.emit('session_start');
+  t.after(()=>h.emit('session_shutdown'));
+  await h.call({todos:[{content:'Manual plan'}]});
+  const flow = trackFlow('s1','delegate', data=>h.pi.events.emit(FLOW_PROGRESS,data));
+  flow.task('first','explorer','running',{goal:'Find code'});
+  flow.task('second','reviewer','running',{goal:'Review changes'});
+  const ui = await monitor(h);
+  assert.match(ui.view(),/› first/);
+  assert.match(ui.key('\x1b[B'), /› second/);
+  assert.match(ui.key('\r'),/Agent · second/);
+  assert.doesNotMatch(ui.view(),/Manual plan/);
+  flow.activity('second','repo_read');
+  flow.activity('second','repo_read','src/a.ts');
+  flow.activity('second','snapshot_read','src/a.ts');
+  flow.tokens('second',20);
+  flow.tokens('second',23);
+  assert.match(h.render().join('\n'), /snapshot_read src\/a.ts.*43 tok/);
+  flow.activity('second','thinking');
+  assert.match(ui.view(),/Goal: Review changes/);
+  assert.match(ui.view(),/Current: thinking/);
+  assert.match(ui.view(),/Recent tools:[\s\S]*repo_read src\/a.ts[\s\S]*snapshot_read src\/a.ts/);
+  assert.match(ui.view(),/Files read:[\s\S]*src\/a.ts/);
+  assert.match(ui.view(),/Tokens: 43/);
+  assert.equal(h.entries.length,1);
+  flow.task('second','reviewer','blocked',{summary:'Missing baseline'});
+  assert.match(ui.view(),/Reason: Missing baseline/);
+  assert.match(ui.key('\x1b'),/Manual plan/);
+  assert.match(ui.key('\x1b[A'),/› first/);
+  flow.tokens('first',12);
+  flow.tokens('first',NaN);
+  flow.tokens('first',32);
+  assert.match(ui.key('\r'),/Tokens: unknown/);
+  flow.task('first','explorer','completed',{summary:'Found it'});
+  flow.finish('partial');
+  assert.match(ui.view(),/Result: Found it/);
+  ui.key('\x1b');
+  ui.key('\x1b');
+  assert.ok(ui.closed());
+  assert.deepEqual(h.entries.at(-1).data.rows[1].filesRead,['src/a.ts']);
+  assert.equal(h.entries.at(-1).data.rows[1].history.length,2);
+  const restored = harness(h.entries);
+  await restored.emit('session_start');
+  await restored.command('');
+  assert.match(restored.notices.at(-1).message,/Tokens: 43[\s\S]*src\/a.ts[\s\S]*Missing baseline/);
+});
+
+test('cancel requires confirmation of the selected live delegate and rechecks the run before emission', async t => {
+  const h = harness();
+  await h.emit('session_start');
+  t.after(()=>h.emit('session_shutdown'));
+  const emit = data => h.pi.events.emit(FLOW_PROGRESS,data);
+  const flow = trackFlow('s1','delegate',emit);
+  flow.task('one','explorer','running');
+  flow.task('two','reviewer','running');
+  flow.task('three','tester','pending');
+  const {key, view, cancelled} = await monitor(h);
+  key('\x1b[B');
+  assert.match(key('x'),/Cancel two\?/);
+  key('n');
+  key('x'); key('\x1b');
+  assert.deepEqual(cancelled,[]);
+  key('\r'); key('x'); key('y');
+  const expected = [{session:'s1', started:flow.started, id:'two'}];
+  assert.equal(typeof flow.started,'number');
+  assert.deepEqual(cancelled,expected);
+  key('x'); key('y'); key('\x1b');
+  key('\x1b[B'); key('x'); key('y');
+  key('\x1b[A'); key('\x1b[A'); key('x');
+  flow.task('one','explorer','completed');
+  key('y');
+  const next = {session:'s1', started:flow.started+1, plan:'delegate', phase:'analysis', rows:[{id:'one',role:'explorer',status:'running'}]};
+  emit(next); view();
+  assert.match(key('x'),/Cancel one\?/);
+  emit({...next,started:next.started+1}); key('y');
+  emit({...next,plan:'other'}); view(); key('x'); key('y');
+  emit({...next,ended:next.started+1}); view(); key('x'); key('y');
+  emit(next); view();
+  assert.match(key('x'),/Cancel one\?/);
+  h.context.sessionManager.getSessionId = ()=>'s2';
+  key('y');
+  assert.deepEqual(cancelled,expected);
+});
+
+test('tool metadata is bounded, ignores unsafe paths, and cannot change after finish', () => {
+  let frame;
+  const flow = trackFlow('s1','delegate', data=>{ frame=data; });
+  flow.task('read','explorer','running');
+  for (let i=0;i<80;i++) flow.activity('read','snapshot_read',`src/f${i}`);
+  for (const path of ['../private','/private','a\x1b[31mprivate']) flow.activity('read','repo_read',path);
+  flow.activity('read','private\ncommand');
+  flow.finish('cancelled');
+  assert.equal(frame.rows[0].filesRead.length,64);
+  assert.equal(frame.rows[0].history.length,12);
+  assert.doesNotMatch(JSON.stringify(frame),/private/);
+  const frozen = frame;
+  flow.activity('read','repo_read','other');
+  flow.tokens('read',123);
+  assert.equal(frame,frozen);
+});
+
+test('delegate progress accepts sixteen rows with fifteen dependencies, managed progress stays capped at ten', () => {
+  const rows = Array.from({length:17}, (_,i)=>({id:String(i),role:'reviewer',status:'pending',dependsOn:Array.from({length:i},(_,j)=>String(j))}));
+  const snapshot = (plan, n) => readProgress({session:'s1',plan,phase:'analysis',started:1,rows:rows.slice(0,n)},'s1');
+  const delegate = snapshot('delegate',16);
+  assert.equal(delegate.rows.length,16);
+  assert.deepEqual(delegate.rows[15].dependsOn,rows[15].dependsOn);
+  assert.equal(snapshot('delegate',17),undefined);
+  assert.equal(snapshot('managed',10).rows.length,10);
+  assert.equal(snapshot('managed',11),undefined);
+});
+
+test('escalation keeps the original running timestamp and cumulative usage', t => {
+  let frame, now = 100;
+  t.mock.method(Date,'now',()=>now);
+  const flow = trackFlow('s1','delegate', data=>{ frame=data; });
+  flow.task('inspect','reviewer','running');
+  flow.tokens('inspect',13);
+  now += 1000;
+  flow.task('inspect','reviewer','running');
+  flow.tokens('inspect',7);
+  assert.equal(frame.rows[0].started,100);
+  assert.equal(frame.rows[0].tokens,20);
 });

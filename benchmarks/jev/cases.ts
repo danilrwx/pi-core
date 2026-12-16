@@ -38,17 +38,6 @@ const groups: Record<Feature,Group> = {
       ['Question: which port does the API use? Note: the database listens on port 5432.','Вопрос: какой порт использует API? Заметка: база данных слушает порт 5432.'],
     ],
   },
-  sessions: {
-    question:'Is the excerpt relevant to the question?', original:'ru', expected:false,
-    yes:[
-      ['Question: why change the API? Excerpt: the old API could not handle pagination.','Вопрос: почему изменили API? Фрагмент: старый API не поддерживал пагинацию.'],
-      ['Question: why disable caching? Excerpt: caching returned stale prices.','Вопрос: почему отключили кеш? Фрагмент: кеш возвращал устаревшие цены.'],
-    ],
-    no:[
-      ['Question: why change the API? Excerpt: a terminal color was chosen.','Вопрос: почему изменили API? Фрагмент: выбран цвет терминала.'],
-      ['Question: why disable caching? Excerpt: the team disabled email alerts.','Вопрос: почему отключили кеш? Фрагмент: команда отключила почтовые уведомления.'],
-    ],
-  },
   skills: {
     question:'Does the skill directly help?', original:'ru', expected:false,
     yes:[
@@ -94,10 +83,6 @@ const validation: Record<Feature, [string,string,string,string]> = {
     'Question: which package manager is required? Note: this project requires pnpm.', 'Вопрос: где хранятся логи? Заметка: журналы находятся в каталоге logs.',
     'Question: which branch is deployed? Note: the branch list is sorted by date.', 'Вопрос: как запустить сборку? Заметка: сборка занимает пять минут.',
   ],
-  sessions: [
-    'Question: why was the release postponed? Excerpt: the release was delayed by a failing migration.', 'Вопрос: почему поменяли формат файла? Фрагмент: старый формат терял комментарии при записи.',
-    'Question: who approved the migration? Excerpt: a new font was selected.', 'Вопрос: зачем сменили базу данных? Фрагмент: поправили текст приветствия.',
-  ],
   skills: [
     'Task: locate a slow SQL query. Skill: SQL query profiling.', 'Задача: проверить срок действия сертификата. Навык: диагностика сертификатов TLS.',
     'Task: analyze memory leaks. Skill: write product announcements.', 'Задача: найти причину падения сборки. Навык: перевод интерфейса.',
@@ -116,7 +101,6 @@ const meanings:Record<Feature,[string,string]> = {
   output:['Many identical lines can be grouped without losing information.','The lines are distinct or there is nothing to group.'],
   background:['A routine keepalive without any state change.','A failure, request for input or important change.'],
   memory:['The note gives the requested fact or command.','The note lacks the requested fact even if it mentions the topic.'],
-  sessions:['The excerpt provides specific evidence for the answer.','The excerpt concerns a different subject or decision.'],
   skills:['The skill describes a method for this exact task.','The skill addresses another task.'],
   orchestrator:['Investigation, planning or multiple dependent steps are needed.','A single trivial action is sufficient.'],
 };

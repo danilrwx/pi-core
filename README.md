@@ -38,12 +38,6 @@ Once you've found the cause, save a rule for the next time you touch this code:
 /memory rule When changing the parser => Test two parses in the same process
 ```
 
-Ready for a fresh session? Give it a specific goal:
-
-```text
-/handoff Add a regression test for the shared parser state. Keep the public API unchanged.
-```
-
 ## What changes in a long session
 
 | When you need to… | Use | What you get |
@@ -53,10 +47,10 @@ Ready for a fresh session? Give it a specific goal:
 | Find the useful part of a log | `/output` · `/output show` | Condensed runs of routine output with a link back to the original. |
 | Catch an edit made elsewhere | `/guards` | A stale-read check before Pi edits a file it read earlier. |
 | Back out a change | `/checkpoints list` · `/rewind` | Restore tracked file edits, with the option to rewind the conversation too. |
-| Recover an earlier decision | `session_query` · `/memory search` | Ask about a previous session or search your Markdown notes. |
+| Recover an earlier decision | `/resume` · `/memory search` | Reopen a previous session or search your Markdown notes. |
 | See where the budget went | `/usage` | Five time ranges, Jev activity, cache history, context and agent costs. Try `/usage today` or `/usage agents`. |
 
-[All 14 bundled extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/)
+[All 13 bundled extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/)
 
 ## Fewer log lines, with a way back
 
@@ -67,18 +61,20 @@ Need the full log? Use the `/output show <id>` command shown with the result. Pi
 ## What leaves your machine
 
 - **Jev is a classifier, not your chat model.** For shell filtering, it sees counts and fixed questions, not commands or log text. If classification fails, Pi keeps the original result.
-- **Memory, sessions and skills use Jev automatically.** Its provider can differ from your chat provider. It can receive queries and note summaries, short session excerpts or skill metadata. Use `/jev feature memory off` to disable memory checks. [Data and controls](docs/reference.md#jev-routing)
+- **Memory and skills use Jev automatically.** Its provider can differ from your chat provider. It can receive queries and note summaries or skill metadata. Use `/jev feature memory off` to disable memory checks. [Data and controls](docs/reference.md#jev-routing)
 - **Side questions are model requests.** `/btw` sends your question with the latest main-session request. It runs no tools and doesn't append the exchange to the main history.
 
 ## Orchestrator: from a question to a verified change
 
-**Ask for a review in plain language.** For example: “Review MR 969 for correctness and missing tests.” The chat model can fetch the diff, call `delegate` with independent questions, then check the findings itself. No plan file or extra planner call is needed. The model decides when to delegate; a checklist alone does not start agents.
+**Ask for a review in plain language.** For example: “Review MR 969 for correctness and missing tests.” The chat model can use `delegate` to collect a local commit diff or, after confirmation, a GitLab MR in the current project. Agents share a change map instead of inserting the patch into the parent prompt. Agents can search the full saved diff and read selected files at a local commit without shell access. A blocked check does not cancel independent checks. No plan file or extra planner call is needed. The model decides when to delegate; a checklist alone does not start agents.
 
 Delegation is read-only and can use additional model calls. Choose a session preset with `/agents` (default: `gpt` with a ChatGPT subscription). Agents see only the supplied context, selected command results and dependency reports. They cannot rerun commands. Simple questions and explicit `task` calls stay on their usual path.
 
+**Check the evidence.** The orchestrator checks quoted new-side lines against the diff, groups duplicate reports, and flags disputes and unreviewed files. The parent still checks the reasoning. Compare real session exports with the [offline review benchmark](benchmarks/review/README.md).
+
 **Use one model for this session.** Run `/agents model`, choose a provider and model, and confirm. This applies to `delegate` and new plans without changing the chat model or saving a preset. Explicit plan settings take priority.
 
-**Save a model preset.** Run `/agents new` and pick 1–5 models from lightest to strongest. For multiple models, preview the difficulty thresholds. Mix providers if you want to send routine work to one provider and reserve a subscription for harder tasks. Only the selected agents receive their task data. Use `/agents` to switch, edit or delete a preset. `/agents settings` sets the concurrency limit (1–3 agents per team). Saved ladders persist; selection is per session.
+**Save a model preset.** Run `/agents new` and pick 1–5 models from lightest to strongest. For multiple models, preview the difficulty thresholds. Mix providers if you want to send routine work to one provider and reserve a subscription for harder tasks. Only the selected agents receive their task data. Use `/agents` to switch, edit or delete a preset. `/agents settings` sets the concurrency limit (1–5 agents for chat, up to 3 for managed plans). Saved ladders persist; selection is per session.
 
 **For changes that need approval and verification**, use `orchestrate` with a [prepared plan](flow/README.md). Both paths pick models by difficulty without switching your chat model.
 
@@ -86,7 +82,7 @@ Split work by **what you can verify independently**, not by file. Keep a fix and
 
 Each agent can read and search the approved snapshot. Only workers on an approved change can stage replacements, and each path has one owner. No child has a shell. [When parallel work starts and how to disable it](flow/README.md#параллельная-работа)
 
-**Follow the work above the editor.** The todo panel shows active agents, dependencies, elapsed time and costs as sessions finish. Press `Ctrl+Shift+T` to collapse it or use `/todos` for details. Your own checklist stays separate.
+**Follow the work above the editor.** The todo panel shows active agents, dependencies, elapsed time and costs as sessions finish. Press `Alt+T` to collapse it or use `/todos` for details. Select an agent with ↑/↓ and press Enter to inspect recent tools, read files, tokens and results. Press `x` and confirm with `y` to stop that chat agent. Your own checklist stays separate.
 
 **Did delegation cost less?** Open `/usage agents` for each agent’s model, calls, tokens, cache and time. Pi compares the same tokens at the agent’s and parent’s rates. It shows a premium when delegation costs more, and no dollar comparison for subscriptions. This is a rate comparison, not a second run of the task.
 

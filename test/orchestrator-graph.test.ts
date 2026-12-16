@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseTasks, runTasks, type Task } from '../extensions/orchestrator/graph.ts';
+import { runTeam } from '../extensions/orchestrator/team.ts';
+import { ladderFor, parsePresets } from '../flow/ladder.ts';
+
+const team = {files:{},brief:'review',write:[],ladder:ladderFor({model_preset:'current'})};
+const answer = (value:unknown) => ({reply:JSON.stringify(value),usage:{window_growth:null,uncached_input:0,cached_input:0,cache_write:0,output:0,cost:null,seconds:0}});
 
 const task = (id: string, dependsOn: string[] = []): Task => ({
   id, role: 'explorer', goal: `Inspect: "${id}"`, dependsOn, write: [],
@@ -12,6 +17,10 @@ test('strict JSON, exact fields, bounded graph, IDs and goals', () => {
   const one = task('a_1-b');
   const eight = Array.from({length: 8}, (_, i) => task(`t${i}`));
   assert.deepEqual(parse(eight), eight);
+  const nine = [...eight,task('extra')];
+  assert.deepEqual(parseTasks(JSON.stringify(nine), [], 9), nine);
+  assert.throws(() => parseTasks(JSON.stringify(eight), [], 7), /1 to 7/);
+  for (const limit of [0, NaN, 1.5, Infinity]) assert.throws(() => parseTasks(JSON.stringify([one]), [], limit), /task limit/);
   assert.deepEqual(parse([one]), [one]);
   for (const input of [[], [...eight, one], one, null, [null], ['a'], [{...one, extra: true}],
     [{...one, write: undefined}], [{...one, role: 'manager'}], [{...one, dependsOn: 'a'}],
@@ -139,17 +148,205 @@ test('session limits constrain independent agents without changing the graph', a
   await assert.rejects(runTasks([],async()=>{},signal(),4),/concurrency/);
 });
 
-test('an invalid reply fails only its author, the interrupted sibling is cancelled', async()=>{
-  const {runTeam} = await import('../extensions/orchestrator/team.ts');
-  const {ladderFor} = await import('../flow/ladder.ts');
+test('managed plans still abort and settle siblings on invalid replies without synthesis', {timeout:2000}, async()=>{
   const last = new Map<string,string>();
-  const result = await runTeam({seconds:120,tasks:[task('A'),task('B')]},
-    {files:{},brief:'review',write:[],ladder:ladderFor({model_preset:'current'})},signal(),
+  const calls:string[] = [];
+  const result = await runTeam({seconds:120,token:'token',role:'research',prompt:'review'},team,signal(),
     async (stage,stop)=>{
-      if(stage.taskId==='A') return {reply:'invalid',usage:{}} as any;
-      return new Promise((_,reject)=>stop.addEventListener('abort',()=>reject(stop.reason),{once:true}));
+      calls.push(stage.taskId!);
+      if(stage.taskId==='@plan') return answer([task('A'),task('B'),task('C',['A'])]);
+      if(stage.taskId==='A') return answer(null);
+      return new Promise<never>((_,reject)=>stop.addEventListener('abort',()=>reject(stop.reason),{once:true}));
     },(id,_role,status)=>last.set(id,status));
   assert.equal(result.teamStop?.reason,'A: Invalid agent response');
   assert.equal(last.get('A'),'failed');
   assert.equal(last.get('B'),'cancelled');
+  assert.deepEqual(calls,['@plan','A','B']);
+  assert.equal(result.findings,undefined);
+});
+
+
+test('delegate skips only failed branches, keeps independent findings and never retries', {timeout:2000}, async()=>{
+  const tasks = [task('last',['join']), task('join',['A','B']), task('A'), task('B'), task('C',['B']), task('D')];
+  const calls:string[] = [];
+  const progress = new Map<string,string>();
+  const files = {'big.txt':'x'.repeat(70000)+'evidence'};
+  const result = await runTeam({seconds:120,tasks},{...team,files},signal(),async (stage,stop,tools)=>{
+    calls.push(stage.taskId!);
+    assert.match(stage.prompt,/"required"/);
+    assert.match(stage.prompt,/snapshot_search before paged reads/);
+    const read = tools?.find(tool=>tool.name==='snapshot_read');
+    assert.ok(read);
+    const page = await read.execute('id',{path:'big.txt',offset:70000},stop,undefined,{} as Parameters<typeof read.execute>[4]);
+    assert.match(JSON.stringify(page.content),/evidence/);
+    if(stage.taskId==='A') return answer({status:'needs_decision',summary:'Which release?',required:'  Release number  '});
+    if(stage.taskId==='B') await new Promise(resolve=>setImmediate(resolve));
+    if(stage.taskId==='C') assert.deepEqual(JSON.parse(stage.prompt.split('\n').at(-1)!).findings,{B:'B findings'});
+    assert.equal(stop.aborted,false);
+    return answer({status:'done',summary:stage.taskId+' findings'});
+  },(id,_role,state)=>progress.set(id,state),2);
+  assert.deepEqual(calls,['A','B','D','C']);
+  assert.deepEqual(result.findings,['B','C','D'].map(id=>({id,summary:id+' findings'})));
+  assert.deepEqual(result.teamStop,{state:'needs_decision',reason:'Which release?'});
+  assert.deepEqual(result.issues,[
+    {id:'last',status:'skipped',reason:'Dependency did not complete: join'},
+    {id:'join',status:'skipped',reason:'Dependency did not complete: A'},
+    {id:'A',status:'needs_decision',reason:'Which release?',required:'Release number'},
+  ]);
+  assert.equal(result.children.length,4);
+  assert.equal(progress.get('last'),'blocked');
+  assert.equal(progress.get('C'),'completed');
+});
+
+test('delegate reports each independent error separately without leaking exceptions', async()=>{
+  const tasks = ['invalid','exception','blocked','done'].map(id=>task(id));
+  const result = await runTeam({seconds:120,tasks},team,signal(),async stage=>{
+    if(stage.taskId==='invalid') return {...answer(null),reply:'invalid'};
+    if(stage.taskId==='exception') throw new Error('private data');
+    if(stage.taskId==='blocked') return answer({status:'blocked',summary:'Missing file',required:{secret:true}});
+    return answer({status:'done',summary:'OK'});
+  },()=>{},1);
+  assert.deepEqual(result.findings,[{id:'done',summary:'OK'}]);
+  assert.deepEqual(result.teamStop,{state:'blocked',reason:'invalid: Invalid agent response'});
+  assert.deepEqual(result.issues,[
+    {id:'invalid',status:'failed',reason:'Invalid agent response'},
+    {id:'exception',status:'failed',reason:'Agent execution failed'},
+    {id:'blocked',status:'blocked',reason:'Missing file'},
+  ]);
+});
+
+for (const name of ['AbortError','TimeoutError']) test('delegate settles active work and stops dispatch on '+name,{timeout:2000},async()=>{
+  const controller = new AbortController();
+  const tasks = [task('done'),task('active'),task('pending')];
+  const calls:string[] = [];
+  let settled = false;
+  const result = await runTeam({seconds:120,tasks},team,controller.signal,async (stage,stop)=>{
+    calls.push(stage.taskId!);
+    if(stage.taskId==='done') return answer({status:'done',summary:'evidence'});
+    controller.abort(new DOMException('stop',name));
+    await new Promise(resolve=>setImmediate(resolve));
+    settled = true;
+    stop.throwIfAborted();
+    return answer(null);
+  },()=>{},1);
+  assert.ok(settled);
+  assert.deepEqual(calls,['done','active']);
+  assert.deepEqual(result.findings,[{id:'done',summary:'evidence'}]);
+  const reason = name==='TimeoutError' ? 'Time limit reached' : 'Cancelled';
+  assert.deepEqual(result.issues,['active','pending'].map(id=>({id,status:'cancelled',reason})));
+});
+
+
+const ladder = ladderFor({model_preset:'mixed'},undefined,undefined,parsePresets({mixed:[
+  {model:'first/small',from:0},{model:'openai/large',from:1.75},{model:'third/full',from:2.9},
+]}));
+const insufficient = {status:'insufficient_skill',summary:'Found the parser. Need help with nesting.'};
+
+test('one delegate handoff uses the next custom threshold, preserves inputs and exposes only final review fields',async()=>{
+  const tasks = [task('start'),task('review',['start']),task('end',['review'])];
+  const calls:Parameters<Parameters<typeof runTeam>[3]>[0][] = [];
+  const guidance = 'Report observations with line numbers';
+  const turns = (t:Task) => t.id==='review' ? 11 : 3;
+  const result = await runTeam({seconds:120,tasks},{...team,ladder,guidance,turns},signal(),async spec=>{
+    calls.push(spec);
+    if(spec.taskId==='start') return answer({status:'done',summary:'base',reviewed:false});
+    if(spec.taskId==='end') return answer({status:'done',summary:'finish'});
+    if(!spec.escalatedFrom) return answer({...insufficient,observations:['discard me']});
+    return answer({status:'done',summary:'final',observations:[{line:7}],reviewed:null});
+  },()=>{});
+  assert.deepEqual(calls.map(s=>s.taskId),['start','review','review','end']);
+  assert.deepEqual(calls.map(s=>s.toolTurns),[3,11,11,3]);
+  assert.ok(calls.every(s=>s.prompt.includes(guidance) && s.prompt.includes('at most '+s.toolTurns+' tool turns')));
+  assert.equal(calls[1].provider_model,'small');
+  assert.equal(calls[2].escalatedFrom,'first/small');
+  assert.equal(calls[2].difficulty,1.75);
+  assert.equal(calls[2].customPreset,'mixed');
+  assert.equal(calls[2].provider,'openai');
+  assert.equal(calls[2].subscription_model,'large');
+  assert.equal(calls[2].provider_model,undefined);
+  const payload = (i:number) => JSON.parse(calls[i].prompt.split('\n').at(-1)!);
+  assert.deepEqual(payload(2),{...payload(1),handoff:insufficient.summary});
+  assert.deepEqual(payload(2).findings,{start:'base'});
+  assert.deepEqual(payload(3),{task:tasks[2],findings:{review:'final'}});
+  assert.equal(result.children.length,4);
+  assert.deepEqual(result.issues,[]);
+  assert.deepEqual(result.findings,[{id:'start',summary:'base',reviewed:false},
+    {id:'review',summary:'final',observations:[{line:7}],reviewed:null},{id:'end',summary:'finish'}]);
+});
+
+test('escalation stops after one step and never retries errors, malformed replies, duplicates or unavailable steps',async()=>{
+  const duplicate = ladderFor({model_preset:'dup'},undefined,undefined,parsePresets({dup:['a/basic','a/basic','a/strong']}));
+  const catalog = ladderFor({model_preset:'sample'},{provider:'example',ladders:{sample:['one','two','three'].map(id=>({id,usd_per_million:null}))}});
+  for (const [route,scenario,expected] of [
+    [ladder,'exhausted',2],[ladder,'provider',1],[ladder,'bad',1],[ladder,'blocked',1],
+    [duplicate,'same',1],[team.ladder,'single',1],[catalog,'override',1],[catalog,'exhausted',2],
+  ] as const) {
+    const calls:string[] = [];
+    const result = await runTeam({seconds:120,tasks:[task('A')]},{...team,ladder:route},signal(),async spec=>{
+      calls.push(spec.provider_model ?? spec.subscription_model ?? 'current');
+      if(scenario==='provider') throw new Error('Model request failed');
+      if(scenario==='bad') return answer({...insufficient,summary:' '});
+      if(scenario==='blocked') return answer({...insufficient,status:'blocked'});
+      if(scenario==='override') return {...answer(insufficient),usage:{...answer(null).usage,model:'example/two'}};
+      return answer(insufficient);
+    },()=>{});
+    assert.equal(calls.length,expected,scenario);
+    if(route===catalog && expected===2) assert.deepEqual(calls,['one','two']);
+    assert.equal(result.teamStop?.state,'blocked');
+    assert.equal(result.issues?.length,1);
+    assert.deepEqual(result.findings,[]);
+  }
+});
+
+test('managed work does not escalate, forward review fields or apply delegate hooks',async()=>{
+  for(const status of ['done','insufficient_skill']) {
+    const calls:string[] = [];
+    const result = await runTeam({seconds:120,token:'token',role:'research',prompt:'inspect'},
+      {...team,ladder,taskSignal:()=>AbortSignal.abort(),guidance:'delegate only',turns:()=>10},signal(),async spec=>{
+        calls.push(spec.taskId!);
+        assert.equal(spec.toolTurns,undefined);
+        assert.doesNotMatch(spec.prompt,/delegate only|insufficient_skill|private review/);
+        if(spec.taskId==='@plan') return answer([task('A')]);
+        return answer({status,summary:'base',observations:['private review'],reviewed:true});
+      },()=>{});
+    assert.deepEqual(calls,status==='done' ? ['@plan','A','@synthesis'] : ['@plan','A']);
+    assert.equal(result.teamStop?.state,status==='done' ? undefined : 'blocked');
+  }
+});
+
+test('per-task cancellation skips descendants, settles the cancelled child and leaves sibling work alone', {timeout:2000},async()=>{
+  const local = new AbortController();
+  const tasks = [task('active'),task('never'),task('dependent',['active']),task('other')];
+  const calls:string[] = [];
+  const taskSignal = (id:string) => id==='never' ? AbortSignal.abort() : id==='active' ? local.signal : signal();
+  const result = await runTeam({seconds:120,tasks},{...team,ladder,taskSignal},signal(),async (spec,stop)=>{
+    calls.push(spec.taskId!);
+    if(spec.taskId==='active') {
+      local.abort();
+      assert.ok(stop.aborted);
+      return answer(insufficient);
+    }
+    stop.throwIfAborted();
+    return answer({status:'done',summary:'ok'});
+  },()=>{});
+  assert.deepEqual(calls,['active','other']);
+  assert.deepEqual(result.issues?.map(i=>[i.id,i.status]),[['active','cancelled'],['never','cancelled'],['dependent','skipped']]);
+  assert.deepEqual(result.findings,[{id:'other',summary:'ok'}]);
+});
+
+test('only isolated graphs may run four or five agents concurrently',async()=>{
+  const tasks = Array.from({length:8},(_,i)=>task('a'+i));
+  const policy = {failed(){},skipped(){}};
+  for(const limit of [4,5]) {
+    let peak = 0, active = 0;
+    const reports = await runTasks(tasks,async()=>{
+      peak = Math.max(peak,++active);
+      await new Promise(resolve=>setImmediate(resolve));
+      active--;
+    },signal(),limit,policy);
+    assert.equal(reports.size,8);
+    assert.equal(peak,limit);
+    await assert.rejects(runTasks(tasks,async()=>{},signal(),limit),/concurrency/);
+  }
+  for(const limit of [0,1.5,6,NaN]) await assert.rejects(runTasks(tasks,async()=>{},signal(),limit,policy),/concurrency/);
 });

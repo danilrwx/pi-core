@@ -17,10 +17,16 @@ function isolate(t:TestContext) {
   assert.equal(configPath(),join(dir,'classifier.json'));
 }
 
+test('legacy session settings do not disable Jev', t => {
+  isolate(t);
+  writeFileSync(configPath(),JSON.stringify({order:['demo'],features:{sessions:'auto',memory:'off'}}));
+  assert.deepEqual(classifierConfig(),{order:['demo'],features:{memory:'off'}});
+});
+
 test('feature overrides are independent and invalid settings fail closed', async t => {
   isolate(t);
-  await saveClassifier({order:['demo'],threshold:0.72,outputFilter:'shadow', features:{memory:'shadow',sessions:'shadow',background:{mode:'off',threshold:0.93,timeoutMs:350,order:['other']}}});
-  for (const name of ['sessions','memory','skills'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
+  await saveClassifier({order:['demo'],threshold:0.72,outputFilter:'shadow', features:{memory:'shadow',background:{mode:'off',threshold:0.93,timeoutMs:350,order:['other']}}});
+  for (const name of ['memory','skills'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
   await setFeatureMode('background','shadow');
   assert.deepEqual(featureConfig('background'),{mode:'shadow',order:['other'],threshold:0.93,timeoutMs:350});
   assert.deepEqual(featureConfig('output'),{mode:'shadow',order:['demo'],threshold:0.72,timeoutMs:2500});
@@ -69,8 +75,8 @@ test('comparison requires consent, pins providers and does not alter settings or
   }};
   await compare(ctx,'demo,other',2500); assert.equal(calls.length,0);
   allow=true; await compare(ctx,'demo,other',2500);
-  assert.deepEqual(calls,[...Array(48).fill('demo'),'other']);
-  assert.match(notes.at(-1)!,/48 unanswered/);
+  assert.deepEqual(calls,[...Array(40).fill('demo'),'other']);
+  assert.match(notes.at(-1)!,/40 unanswered/);
   assert.deepEqual(classifierConfig(),{order:['global']});
 });
 
@@ -107,36 +113,36 @@ test('automatic LSP grouping preserves every location and sends only counts', as
   assert.equal(await groupDiagnostics(ctx,lines),lines.join('\n'));
 });
 
-test('automatic defaults include all six features and honor explicit opt-outs',async t=>{
+test('automatic defaults include all five features and honor explicit opt-outs',async t=>{
   isolate(t);
-  for (const name of ['output','background','orchestrator','skills','memory','sessions'] as const) {
+  for (const name of ['output','background','orchestrator','skills','memory'] as const) {
     assert.equal(featureConfig(name).mode,'auto');
   }
   await saveClassifier({order:['demo'],memory:false,outputFilter:'off',features:{background:'off'}});
   for (const name of ['memory','output','background'] as const) assert.equal(featureConfig(name).mode,'off');
   await saveClassifier({order:['demo']});
-  for (const name of ['memory','skills','sessions'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
+  for (const name of ['memory','skills'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
   for (const name of ['output','background'] as const) assert.deepEqual(featureConfig(name).order,['demo']);
   writeFileSync(configPath(),'{');
   assert.equal(featureConfig('output').mode,'off');
 });
 
-test('benchmark sets are balanced, independent and preserve the original six cases',async()=>{
+test('benchmark sets are balanced, independent and preserve the original five cases',async()=>{
   const {cases,holdout} = await import('../benchmarks/jev/cases.ts');
-  assert.equal(cases.filter(c=>c.original).length,6);
-  assert.equal(new Set([...cases,...holdout].map(c=>c.text)).size,72);
+  assert.equal(cases.filter(c=>c.original).length,5);
+  assert.equal(new Set([...cases,...holdout].map(c=>c.text)).size,60);
   for (const [samples,count] of [[cases,2],[holdout,1]] as const) {
     const groups = new Map<string,number>();
     for (const c of samples) {
       const key = `${c.feature}/${c.language}/${c.expected}`;
       groups.set(key,(groups.get(key)??0)+1);
     }
-    assert.equal(groups.size,24);
+    assert.equal(groups.size,20);
     assert.ok([...groups.values()].every(n=>n===count));
   }
   const rows = cases.map(c=>({...c,probability:0.5,ms:1}));
-  assert.deepEqual(summarize(rows,.5),{correct:24,fp:24,fn:0});
-  assert.deepEqual(summarize(rows,.8),{correct:24,fp:0,fn:24});
+  assert.deepEqual(summarize(rows,.5),{correct:20,fp:20,fn:0});
+  assert.deepEqual(summarize(rows,.8),{correct:20,fp:0,fn:20});
 });
 
 test('validation pins one call per cloud example; no calibration retries or labels on wire',async t=>{
@@ -147,14 +153,14 @@ test('validation pins one call per cloud example; no calibration retries or labe
     classify:async(_:unknown,request:any)=>{payloads.push(request);return {stopReason:'stop',answers:{decision:{type:'bool',probability:.6}}};},
   }};
   await compare(ctx,'demo',2500,true);
-  assert.equal(payloads.length,24);
+  assert.equal(payloads.length,20);
   for(const payload of payloads) assert.deepEqual(Object.keys(payload.state),['text']);
-  assert.match(notes.at(-1)!,/24\/24 answered.*0 unanswered/);
-  assert.match(notes.at(-1)!,/FP 12 · FN 0/);
-  assert.match(notes.at(-1)!,/FP 0 · FN 12/);
+  assert.match(notes.at(-1)!,/20\/20 answered.*0 unanswered/);
+  assert.match(notes.at(-1)!,/FP 10 · FN 0/);
+  assert.match(notes.at(-1)!,/FP 0 · FN 10/);
 });
 
-test('all six features share the selected Jev; legacy allowlists are retired and private requests never replay',async t=>{
+test('all five features share the selected Jev; legacy allowlists are retired and private requests never replay',async t=>{
   isolate(t);
   const {features}=await import('../extensions/lib/classifier-config.ts');
   const {classifiers}=await import('../extensions/lib/classifier.ts');
@@ -177,7 +183,7 @@ test('all six features share the selected Jev; legacy allowlists are retired and
   assert.equal(complete('jev'), undefined);
   const run=(s:string)=>commands.jev.handler(s,ctx);
   await saveClassifier({order:['primary','backup'],features:{output:{mode:'auto',order:['backup']}}});
-  for (const name of ['sessions','memory','skills'] as const) {
+  for (const name of ['memory','skills'] as const) {
     await assert.rejects(classify(ctx,{state:{},questions:{}},AbortSignal.timeout(1000),name));
     assert.deepEqual(calls.splice(0),['typesafe/jev-1.13']);
   }

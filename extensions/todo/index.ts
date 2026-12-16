@@ -2,7 +2,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { completeArgs } from "../lib/complete.js";
-import { FLOW_PROGRESS, type FlowProgress } from "../lib/flow-progress.ts";
+import { FLOW_CANCEL, FLOW_PROGRESS, type FlowProgress } from "../lib/flow-progress.ts";
 import { counts, readProgress, normalizeTodos, sameTodos, summary, type Todo } from "./state.js";
 import { showTasks, taskDetails } from "./details.ts";
 import { TodoPanel } from "./view.js";
@@ -126,10 +126,12 @@ export default function todo(pi: ExtensionAPI) {
     promptSnippet: "Track multi-step work in the visible todo list",
     promptGuidelines: [
       "Use todo_write for multi-step work (3+ steps), not for trivial tasks. Do not copy delegate or orchestrate subtasks: the panel tracks them automatically.",
+      "When you personally inspect missing evidence after incomplete delegation, include agentFollowup with what you checked, concrete source references and remaining limits. Never mark a skipped check as verified.",
       "Send the full list each time; keep exactly one item in_progress while you work, and mark it completed as soon as it is done.",
       "Keep items short and imperative, and use activeForm for the present-continuous label shown while an item is in progress.",
     ],
     parameters: Type.Object({
+      agentFollowup: Type.Optional(Type.String({minLength:1,maxLength:500,description:'Parent follow-up after incomplete delegation: cite what you checked yourself. Does not change agent outcomes.'})),
       todos: Type.Array(Type.Object({
         content: Type.String({ description: "Short imperative task label" }),
         status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed"), Type.Literal("cancelled")]),
@@ -140,6 +142,10 @@ export default function todo(pi: ExtensionAPI) {
       let todos: Todo[];
       try { todos = normalizeTodos(params.todos); }
       catch (error) { return { content: [{ type: "text", text: `Error: ${error instanceof Error ? error.message : String(error)}` }], details: { todos: current() }, isError: true }; }
+      if (params.agentFollowup?.trim() && flow?.plan==='delegate' && flow.ended!==undefined && ['blocked','partial'].includes(flow.phase)) {
+        const next = readProgress({...flow,followup:params.agentFollowup},flow.session);
+        if (next) { setFlow(next); pi.appendEntry(FLOW_PROGRESS,next); render(); }
+      }
       const previous = current();
       if (sameTodos(previous, todos)) {
         return { content: [{ type: "text", text: "No change: todos already match the requested list" }], details: { todos, counts: counts(todos) } };
@@ -155,12 +161,15 @@ export default function todo(pi: ExtensionAPI) {
   function details(context: ExtensionContext) {
     ctx = context;
     if (!current().length && !flow) return context.ui.notify('No tasks yet.', 'info');
-    const read = () => taskDetails(current(), flow);
-    if (context.mode === 'tui' && typeof context.ui.custom === 'function') return showTasks(context, read);
-    context.ui.notify(read().map(section => section.join('\n')).join('\n\n'), 'info');
+    if (context.mode === 'tui' && typeof context.ui.custom === 'function') {
+      const session = sessionId();
+      return showTasks(context, () => session === sessionId() ? {todos:current(), flow} : {todos:[]},
+        target => pi.events.emit(FLOW_CANCEL, target));
+    }
+    context.ui.notify(taskDetails(current(), flow).map(section => section.join('\n')).join('\n\n'), 'info');
   }
   pi.registerShortcut('ctrl+shift+y', {description:'View task details', handler:details});
-  pi.registerShortcut("ctrl+shift+t", { description: "Collapse or expand the todo panel", handler: () => { collapsed = !collapsed; render(); } });
+  pi.registerShortcut("alt+t", { description: "Collapse or expand the todo panel", handler: () => { collapsed = !collapsed; render(); } });
   pi.registerCommand("todos", {
     description: "View tasks and agent progress",
     getArgumentCompletions: (prefix) => completeArgs(prefix, ["clear", "collapse", "expand"], {},

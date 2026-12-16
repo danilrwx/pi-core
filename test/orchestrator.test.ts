@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from 'node:crypto';
+import { symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -1066,4 +1067,204 @@ test('a persisted session route cannot authorize a different provider, ID or bil
     await assert.rejects(runStage(ctx,{...stage,...change},undefined,[],undefined,selection),/preset changed/);
   }
   await assert.rejects(runStage(ctx,stage,undefined,[],undefined,selection),/Missing preset model/);
+});
+
+
+test('delegate uses the private Pi log, not its preview or an arbitrary path',async t=>{
+  const {prepareDelegation} = await jiti.import('../extensions/orchestrator/delegate.ts');
+  const name = () => join(tmpdir(),'pi-bash-'+randomBytes(8).toString('hex')+'.log');
+  const path = name(), link = name();
+  t.after(()=>{rmSync(link,{force:true});rmSync(path,{force:true});});
+  const full = 'head\n'+'abcd\n'.repeat(50000)+'middle-evidence\n'+'last\n'.repeat(9000);
+  writeFileSync(path,full,{mode:0o600,flag:'wx'});
+  symlinkSync(path,link);
+  const command = 'glab mr diff 685';
+  const args = {context:'Review',commands:[command],tasks:[{id:'A',role:'reviewer',goal:'Check logic'}]};
+  const call = {role:'assistant',content:[{type:'toolCall',name:'bash',id:'cmd',arguments:{command}}]};
+  const truncation={truncated:true,content:'last',totalBytes:Buffer.byteLength(full)};
+  const run = (log=path,extra={})=>{
+    const result={role:'toolResult',toolName:'bash',toolCallId:'cmd',timestamp:Date.now(),content:[{type:'text',text:'last\nFull output: '+log}],details:{truncation,fullOutputPath:log,...extra}};
+    return prepareDelegation({sessionManager:{getBranch:()=>[call,result].map(message=>({type:'message',message}))}},args);
+  };
+  const {files,brief}=run();
+  assert.equal(files['result-1.txt'],full);
+  assert.doesNotMatch(brief,/middle-evidence|pi-bash/);
+  for(const log of [link,name(),'/etc/passwd']) assert.throws(()=>run(log),/incomplete/);
+  for(const extra of [{partial:true},{truncation:{...truncation,totalBytes:8}},{truncation:{...truncation,content:'last!'}}]) assert.throws(()=>run(path,extra),/incomplete/);
+});
+
+test('delegate keeps independent findings, allows one scoped continuation and does not replay completed work',async t=>{
+  const {cwd}=fixture(t);
+  const tools:any={},frames:any[]=[];
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool,events:{emit:(name,frame)=>{if(name==='pi-core:flow-progress')frames.push(frame)}}});
+  const messages:any[]=[];
+  const ctx=await context(cwd);
+  Object.assign(ctx.sessionManager,{getBranch:()=>messages.map(message=>({type:'message',message}))});
+  const args={context:'Review',tasks:[{id:'logic',role:'reviewer',goal:'Check logic'},{id:'tests',role:'tester',goal:'Check coverage'},{id:'join',role:'explorer',goal:'Summarize',dependsOn:['logic','tests']}]};
+  const counts:string[]=[];
+  t.mock.method(globalThis,'fetch',async (_url, init)=>{
+    const body=JSON.parse(String(init?.body));
+    const text=JSON.stringify(body.messages);
+    if(text.includes('Check logic')) {counts.push('logic');return response(JSON.stringify({status:'done',summary:'logic ok'}));}
+    if(text.includes('\\"goal\\":\\"Summarize\\"')) {counts.push('join');assert.match(text,/logic ok/);assert.match(text,/coverage ok/);return response(JSON.stringify({status:'done',summary:'combined'}));}
+    counts.push('tests');
+    if(!text.includes('result-1.txt')) return response(JSON.stringify({status:'blocked',summary:'missing tests',required:'test list'}));
+    if(!text.includes('fixture-evidence')) return response(null,'snapshot_read',{path:'result-1.txt'});
+    return response(JSON.stringify({status:'done',summary:'coverage ok'}));
+  });
+  const run=(id:string,input:any)=>tools.delegate.execute(id,input,undefined,undefined,ctx);
+  const {details:first}=await run('first',args);
+  assert.equal(first.state,'partial');
+  assert.equal(first.findings[0].id,'logic');
+  assert.equal(first.issues[0].required,'test list');
+  assert.equal(first.issues[1].status,'skipped');
+  assert.ok(first.resume);
+  messages.push({role:'toolResult',toolName:'delegate',toolCallId:'first',details:first});
+  const input={resume:first.resume,context:'Added tests',tasks:[],commands:['list tests']};
+  await assert.rejects(run('bad',{...input,commands:[]}),/New evidence/);
+  messages.push({role:'user'});
+  await assert.rejects(run('bad',input),/outside original/);
+  messages.pop();
+  messages.push({role:'assistant',content:[{type:'toolCall',name:'bash',id:'b',arguments:{command:'list tests'}}]},
+    {role:'toolResult',toolName:'bash',toolCallId:'b',content:[{type:'text',text:'fixture-evidence'}]});
+  const {details:last}=await run('second',input);
+  assert.equal(last.state,'completed');
+  assert.equal(last.findings.length,3);
+  assert.equal(last.resume,undefined);
+  assert.equal(counts.filter(v=>v==='logic').length,1);
+  assert.equal(counts.filter(v=>v==='join').length,1);
+  assert.equal(frames.at(-1).rows.filter(r=>r.status==='completed').length,3);
+  await assert.rejects(run('third',input),/Invalid or expired/);
+});
+
+test('delegate exposes committed scoped sources to Pi and rejects a redundant continuation',async t=>{
+  const {cwd}=fixture(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}});
+  git('init','-q');
+  mkdirSync(join(cwd,'src'));
+  writeFileSync(join(cwd,'src/a.ts'),'const committed = 42;');
+  git('add','src');
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','base');
+  writeFileSync(join(cwd,'src/a.ts'),'dirty edit');
+  const tools:any={},messages:any[]=[];
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool});
+  const ctx=await context(cwd);
+  Object.assign(ctx.sessionManager,{getBranch:()=>messages.map(message=>({type:'message',message}))});
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    const text=JSON.stringify(body.messages);
+    assert.doesNotMatch(text,/dirty edit/);
+    if(++calls===1) {
+      assert.match(JSON.stringify(body.tools),/repo_read/);
+      assert.doesNotMatch(text,/const committed/);
+      return response(null,'repo_read',{path:'src/a.ts'});
+    }
+    assert.match(text,/const committed = 42/);
+    return response(JSON.stringify({status:'blocked',summary:'need tests',required:'test files'}));
+  });
+  const run=(input:any)=>tools.delegate.execute('first',input,undefined,undefined,ctx);
+  const {details}=await run({context:'Review',paths:['src'],tasks:[{id:'review',role:'reviewer',goal:'Read src/a.ts'}]});
+  assert.ok(details.resume);
+  messages.push({role:'toolResult',toolName:'delegate',toolCallId:'first',details});
+  await assert.rejects(run({resume:details.resume,context:'Same source',tasks:[],paths:['src/a.ts']}),/No new evidence/);
+  assert.equal(calls,2);
+});
+
+test('Pi delegates a local patch without inserting its body in the prompt; validates quotes and tracks work',async t=>{
+  const {cwd}=fixture(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}}).trim();
+  git('init','-q');
+  function revision(value:string) {
+    writeFileSync(join(cwd,'app.ts'),value+'\n');
+    git('add','app.ts');
+    git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+    return git('rev-parse','HEAD');
+  }
+  const base=revision('before()'),head=revision('uniqueAfter()');
+  const tools:any={},frames:any[]=[];
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool,events:{emit:(_,frame)=>frames.push(frame)}});
+  const ctx=await context(cwd);
+  const tasks=[{id:'one',role:'reviewer',goal:'Check logic'}];
+  const run=(source:object)=>tools.delegate.execute('id',{context:'Review',source,tasks},undefined,undefined,ctx);
+  await assert.rejects(run({mr:42}),/not approved/);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const text=JSON.stringify(JSON.parse(String(init?.body)).messages);
+    if (++calls===1) {
+      assert.match(text,/app.ts/);
+      assert.doesNotMatch(text,/uniqueAfter/);
+      return response(null,'snapshot_read',{path:'diff.patch'});
+    }
+    assert.match(text,/uniqueAfter/);
+    return response(JSON.stringify({status:'done',summary:'checked',reviewed:['app.ts'],observations:[{
+      file:'app.ts',line:1,severity:'low',problem:'Return value',evidence:'uniqueAfter()',recommendation:'Handle it'}]}));
+  });
+  const {details}=await run({base,head});
+  assert.equal(details.state,'completed',JSON.stringify(details));
+  assert.equal(details.revision,head);
+  assert.equal(details.review.observations.length,1);
+  assert.deepEqual(details.review.unreviewed,[]);
+  assert.equal(details.budget.used,28);
+  assert.deepEqual(frames.at(-1).rows[0].filesRead,['diff.patch']);
+  assert.equal(frames.at(-1).rows[0].tokens,28);
+});
+
+test('interactive cancel signal affects only the matching delegate run and agent',async t=>{
+  const {cwd}=fixture(t);
+  const tools:any={},frames:any[]=[];
+  let cancel:any;
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool,events:{on:(name,fn)=>{if(name==='pi-core:flow-cancel')cancel=fn;},emit:(_,frame)=>frames.push(frame)}});
+  const ctx=await context(cwd);
+  const tasks=['stop','keep'].map(id=>({id,role:'reviewer',goal:'Check '+id}));
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const text=JSON.stringify(JSON.parse(String(init?.body)).messages);
+    const {session,started}=frames.at(-1);
+    cancel({session,started:started-1,id:'keep'});
+    if(text.includes('Check stop')) cancel({session,started,id:'stop'});
+    return response(JSON.stringify({status:'done',summary:'result'}));
+  });
+  const {details}=await tools.delegate.execute('id',{context:'Review',tasks},undefined,undefined,ctx);
+  assert.equal(details.state,'partial');
+  assert.equal(details.findings[0].id,'keep');
+  assert.equal(details.issues[0].status,'cancelled');
+});
+
+test('SDK escalates one step on explicit skill gap with shared token accounting, not on model failure',async t=>{
+  const {cwd}=fixture(t),ctx=await context(cwd);
+  mkdirSync(sdk.getAgentDir(),{recursive:true});
+  writeFileSync(join(sdk.getAgentDir(),'flow-presets.json'),JSON.stringify({pair:['managed-mock/light','managed-mock/expert']}));
+  const commands:Commands={},tools:any={};
+  orchestrator({registerCommand:(name,c)=>commands[name]=c,registerTool:tool=>tools[tool.name]=tool});
+  await commands.agents.handler('pair',{...ctx,ui:{notify(){}}});
+  const requests:string[]=[];
+  t.mock.method(globalThis,'fetch',async (_url, init)=>{
+    const body=JSON.parse(String(init?.body));
+    requests.push(body.model);
+    if(requests.length>2) throw new Error('offline');
+    if(body.model==='light') return response(JSON.stringify({status:'insufficient_skill',summary:'partial progress'}));
+    assert.match(JSON.stringify(body.messages),/partial progress/);
+    return response(JSON.stringify({status:'done',summary:'finished'}));
+  });
+  const run=()=>tools.delegate.execute('id',{context:'Read',tasks:[{id:'one',role:'explorer',goal:'lookup'}]},undefined,undefined,ctx);
+  const {details}=await run();
+  assert.equal(details.state,'completed');
+  assert.equal(details.budget.used,28);
+  assert.equal((await run()).details.state,'blocked');
+  assert.deepEqual(requests,['light','expert','light']);
+});
+
+test('reported token budget stops the next SDK turn even with tool turns left',async t=>{
+  const {cwd}=fixture(t),ctx=await context(cwd);
+  const tools:any={};
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool});
+  const fetch=t.mock.method(globalThis,'fetch',async ()=>{
+    const res=response(null,'snapshot_search',{query:'fixture'});
+    return new Response((await res.text()).replace('"prompt_tokens":11','"prompt_tokens":33000').replace('"total_tokens":14','"total_tokens":33003'),{headers:res.headers});
+  });
+  const {details}=await tools.delegate.execute('id',{context:'Read',tasks:[{id:'one',role:'explorer',goal:'lookup'}]},undefined,undefined,ctx);
+  assert.equal(details.state,'blocked');
+  assert.equal(details.reason,'Team token budget reached');
+  assert.equal(details.budget.exhausted,true);
+  assert.equal(fetch.mock.callCount(),1);
 });

@@ -53,8 +53,7 @@
       "extensions/notify/index.ts",
       "extensions/code-intelligence/index.ts",
       "extensions/golangci-lint/index.ts",
-      "extensions/usage/index.ts",
-      "extensions/sessions/index.ts"
+      "extensions/usage/index.ts"
     ],
     "skills": [
       "skills"

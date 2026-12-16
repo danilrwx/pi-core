@@ -1,7 +1,7 @@
 import type { BenchCase } from './bench-types.ts';
 
 type Row = [topic: string, expected: boolean, input: string, text: string];
-function holdout(feature: 'memory' | 'sessions' | 'skills', lang: 'en' | 'ru', rows: Row[]): BenchCase[] {
+function holdout(feature: 'memory' | 'skills', lang: 'en' | 'ru', rows: Row[]): BenchCase[] {
   return rows.map(([topic, expected, input, text]): BenchCase => {
     const key = feature === 'skills' ? 's0' : 'c0';
     const base = {id: `fresh-${feature}-${lang}-${topic}`, feature, split: 'validation' as const, key, expected};
@@ -11,13 +11,6 @@ function holdout(feature: 'memory' | 'sessions' | 'skills', lang: 'en' | 'ru', r
         state: {query: input, candidates: [candidate]},
         questions: {c0: {type: 'bool', instructions: `Does candidate 1 (${candidate.id}) directly help answer the query?`,
           criteria: {true: 'Directly useful', false: 'Not useful'}}},
-      }};
-    }
-    if (feature === 'sessions') {
-      return {...base, request: {
-        state: {query: input, candidates: [{id: key, snippet: text}]},
-        questions: {c0: {type: 'bool', instructions: 'Does c0 directly help answer the query?',
-          criteria: {true: 'Relevant evidence', false: 'Unrelated or uncertain'}}},
       }};
     }
     return {...base, request: {
@@ -52,30 +45,6 @@ export const freshRelevance: BenchCase[] = [
     ['mocks', true, 'Как отключить внешние вызовы в тестах оплаты?', 'В тестах оплаты подменяем клиент банка локальной заглушкой.'],
     ['paths', true, 'Как задавать пути к ресурсам темы?', 'Пути к ресурсам темы считаем от каталога манифеста.'],
     ['heap', false, 'Чем ограничить размер кучи Java?', 'Для анализа кучи Java можно включить дампы при сбоях.'],
-  ]),
-  ...holdout('sessions', 'en', [
-    ['stalls', false, 'What fixed the streaming stalls', 'We reproduced streaming stalls with a slow reader'],
-    ['clock', true, 'Why did leader election fail', 'Clock drift caused leader election to fail'],
-    ['rust', false, 'Which Rust crate replaced the decoder', 'The Rust encoder now uses a smaller crate'],
-    ['kernel', true, 'Which kernel change restored sound', 'Reverting the kernel mixer patch restored sound'],
-    ['overlap', true, 'What prevented overlapping cron runs', 'We added a file lock around cron runs'],
-    ['buckets', false, 'Which region hosts the new bucket', 'The old bucket was in the eastern region'],
-    ['flaky', true, 'Why did the browser test fail intermittently', 'The browser test clicked before the animation ended'],
-    ['shards', false, 'Who approved the shard split', 'Lee prepared the shard split proposal for approval'],
-    ['latency', false, 'Did batching improve write latency', 'Batching cut read latency in half'],
-    ['buildkit', true, 'What made builds reproducible', 'Pinning the base image digest made builds reproducible'],
-  ]),
-  ...holdout('sessions', 'ru', [
-    ['locking', true, 'Что сняло блокировку таблицы', 'Блокировку таблицы сняло завершение старой транзакции'],
-    ['emulator', false, 'На каком устройстве повторили сбой', 'На эмуляторе сбой повторить не удалось'],
-    ['trace', true, 'Чем объяснили пробелы в трассировке', 'Пробелы в трассировке возникли при смене частоты выборки'],
-    ['certificate', false, 'Кто обновил сертификат сервера', 'Павел обновил сертификат клиента'],
-    ['gc', false, 'Как сократили паузы сборщика мусора', 'Мы измерили паузы сборщика мусора под нагрузкой'],
-    ['alerts', true, 'Куда перенесли оповещения о сбоях', 'Оповещения о сбоях перенесли в канал дежурных'],
-    ['markup', true, 'Почему пропало выделение синтаксиса', 'Выделение синтаксиса отключил конфликт расширений'],
-    ['rollout', false, 'Когда завершили обновление кластера', 'Обновление кластера планировали завершить вечером'],
-    ['disks', true, 'Как освободили место на диске', 'Место на диске освободили удалением старых сборок'],
-    ['driver', false, 'Какой драйвер выбрали для принтера', 'Драйвер для принтера сравнили с двумя альтернативами'],
   ]),
   ...holdout('skills', 'en', [
     ['flamegraph', true, 'generate flamegraphs profiles', 'Generate flamegraphs from sampled CPU profiles.'],
