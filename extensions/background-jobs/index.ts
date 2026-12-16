@@ -1,9 +1,9 @@
 /** Copyright 2026 GhabiX. Apache-2.0; see licenses/Apache-2.0-GhabiX.txt.
- * Vendored from pi-background-job 08389a0; modified for pi-core: permissions, private capped logs, path watches.
+ * Vendored from pi-background-job 08389a0; modified for pi-core: shell checks, private capped logs, path watches.
  */
 import { delimiter, join, resolve } from "node:path";
 import { isInside } from "../lib/path-safety.js";
-import { authorizeShell } from "../lib/shell-permission.js";
+import { checkBackgroundCommand } from "./check-command.ts";
 import { startPathWatch, type PathWatch } from "./watch-path.ts";
 import { explicitWatch, monitorWakeups } from "./wakeups.ts";
 import { MAX_LOG_BYTES } from "./private-log.ts";
@@ -100,10 +100,10 @@ type Runtime = { ctx?: ExtensionContext; api?: ExtensionAPI; ui?: ExtensionUICon
 const runtimeKey = Symbol.for("pi-core.background-jobs.v1");
 const runtime = ((globalThis as Record<symbol, unknown>)[runtimeKey] ??= { live: new Map(), pending: [], watchers: new Map() }) as Runtime;
 
-async function authorizedCommand(pi: ExtensionAPI, command: string, ctx: ExtensionContext): Promise<string> {
+async function prepareCommand(command: string, ctx: ExtensionContext): Promise<string> {
   const prefix = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() }).getShellCommandPrefix();
   const prepared = prefix ? `${prefix}\n${command}` : command;
-  await authorizeShell(pi, prepared, ctx);
+  await checkBackgroundCommand(prepared);
   return prepared;
 }
 
@@ -368,7 +368,7 @@ async function backgroundJobAction(pi: ExtensionAPI, params: BackgroundJobParams
     case "start": {
       if (params.command === undefined) throw new Error("start requires command");
       ensureFreeName(params.name);
-      const command = await authorizedCommand(pi, params.command, ctx);
+      const command = await prepareCommand(params.command, ctx);
       const spawn = spawnWithEnd();
       const job = await startJob({
         cwd: ctx.cwd,
@@ -488,7 +488,7 @@ function installBackgroundJob(pi: ExtensionAPI) {
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       const timeoutMs = monitorTimeout(params.timeout_ms);
       ensureFreeName(params.name);
-      const command = await authorizedCommand(pi, params.command, ctx);
+      const command = await prepareCommand(params.command, ctx);
       const spawn = spawnWithEnd();
       const job = await startJob({
         cwd: ctx.cwd,

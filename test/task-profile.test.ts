@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { taskProfile, levels } from '../flow/task-profile.ts';
 import { assess } from '../flow/complexity.ts';
-import { development, validation } from '../extensions/classifier/task-cases.ts';
-import { taskScores, taskReport } from '../extensions/classifier/task-benchmark.ts';
+import { development, validation } from '../benchmarks/jev/task-cases.ts';
+import { taskScores, taskReport } from '../benchmarks/jev/task-benchmark.ts';
 
 test('bilingual planning labels never inspect the contents of files', () => {
   for (const [q,kind] of [

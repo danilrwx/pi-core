@@ -47,7 +47,7 @@
         },
         {
           "path": "extensions/background-jobs/index.ts",
-          "sha256": "b23d376143ea973bff0a9ba385431d198c489df0cf551ac671f4ff882b3eee77",
+          "sha256": "6d15f9bebad8cfcde681c0cb366061522bb3e462e8171801cdd04270c9348add",
           "modified": true
         },
         {
@@ -253,7 +253,7 @@
         },
         {
           "path": "extensions/code-intelligence/lsp-tool.ts",
-          "sha256": "e9a077a1a7f99d111b0e956ea24e708cf970be3fccbde2f4b59c05d7a76e476d",
+          "sha256": "dd14a93583fcdef0b74e3ab93c4a66d39b4b255964a187f5be7b41a190466d69",
           "modified": true
         },
         {

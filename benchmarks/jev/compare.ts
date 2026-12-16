@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ClassifierContext } from '@earendil-works/pi-ai';
-import { classifiers, probeClassifier } from '../lib/classifier.ts';
+import { classifiers, probeClassifier } from '../../extensions/lib/classifier.ts';
 
 import { cases, holdout, criteriaFor } from './cases.ts';
 

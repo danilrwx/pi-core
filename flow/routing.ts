@@ -134,6 +134,44 @@ function answer<K extends string>({ choice, confidence = null, probabilities = {
   return { choice: choice as K, confidence, probabilities: probabilities as Partial<Record<K, number>> };
 }
 
+type DifficultyProbe = 'battery' | 'score' | 'ordinal' | 'none';
+
+function difficultyProbe(policy: Policy, mode: string, defaultShadow: boolean): DifficultyProbe | null {
+  const rate = policy.rate_difficulty === true;
+  const battery = policy.step_battery === true;
+  if (policy.difficulty_quantile !== undefined) {
+    if (!process.send || rate || battery || policy.difficulty_quantile !== 0.8) return null;
+    return 'ordinal';
+  }
+  if (rate) return 'score';
+  // Experimental questions must never enter apply or replace a requested score.
+  if (battery) return process.send && mode === 'shadow' ? 'battery' : 'none';
+  return defaultShadow ? 'ordinal' : 'none';
+}
+
+// Record the requested difficulty signal only. Applying it requires a separate review gate.
+function recordDifficulty(log: Audit, answers: Decision['answers'], hint: string, probe: DifficultyProbe): unknown {
+  if (probe === 'battery') {
+    const signals = answers as unknown as Parameters<typeof readBattery>[0];
+    log.battery = {...readBattery(signals,hint), scores:batteryScores(signals,hint)};
+  }
+  if (probe === 'ordinal') {
+    const quantile = 0.8;
+    if (!answers.ordinal) throw new Error('Missing ordinal answer');
+    const level = ordinalQuantile(answers.ordinal, quantile);
+    // Only trust the model key supplied by the Pi host, never a provider answer.
+    const [provider, ...model] = (log.classifier ?? '').split('/');
+    const eligible = isJevProvider(provider) && isJevModel(model.join('/'));
+    log.ordinal = {quantile, level, eligible};
+    if (eligible) log.proposed_difficulty = level * 0.75;
+  }
+  const score = answers.difficulty?.score;
+  if (probe === 'score' && typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 3) {
+    log.proposed_difficulty = score;
+    return answers.difficulty?.confidence;
+  }
+}
+
 /** Only a trusted caller may construct the per-run policy. Never derive consent from plan. */
 export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): Promise<Result> {
   const { intent, public_hint: hint } = plan;
@@ -161,11 +199,8 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
     return keep('invalid_hint');
   }
   if (!probability(floor)) return keep('invalid_floor');
-  const quantile = defaultShadow && policy.difficulty_quantile === undefined &&
-    policy.rate_difficulty !== true && policy.step_battery !== true ? 0.8 : policy.difficulty_quantile;
-  if (quantile !== undefined && (quantile !== 0.8 || policy.rate_difficulty === true || policy.step_battery === true || !process.send)) {
-    return keep('invalid_quantile_policy');
-  }
+  const probe = difficultyProbe(policy, mode, defaultShadow);
+  if (!probe) return keep('invalid_quantile_policy');
   const key = process.env.JEV_API_KEY ?? '';
   if (!process.send && (!key || !process.env.JEV_URL || !process.env.JEV_MODEL)) return keep('missing_key');
   if (!process.send && !isJevModel(process.env.JEV_MODEL!)) return keep('invalid_model');
@@ -173,10 +208,8 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
   const start = performance.now();
   let raw: string | null;
   let scoreConfidence: unknown;
-  // Only the Pi adapter normalizes binary decisions. Never feed an experimental
-  // question set into apply, or replace a requested legacy difficulty score.
-  const observe = !!process.send && mode === 'shadow' && policy.step_battery === true && policy.rate_difficulty !== true;
-  const questions = observe ? {...routeQuestions(false), ...batteryProbe(hint).questions} : routeQuestions(policy.rate_difficulty === true, quantile !== undefined);
+  const questions = probe === 'battery' ? {...routeQuestions(false), ...batteryProbe(hint).questions}
+    : routeQuestions(probe === 'score', probe === 'ordinal');
   try {
     raw = await decide(hint, key, questions, (limits?.timeoutMs ?? 4800) + 200);
   } catch {
@@ -188,24 +221,7 @@ export async function route(plan: Plan, policy: Policy = {}, limits?: Limits): P
     if (raw === null) return keep('invalid_response');
     const { answers, usage, classifier }: Decision = JSON.parse(raw);
     if (process.send && typeof classifier === 'string') log.classifier = classifier;
-    if (observe) {
-      const signals = answers as unknown as Parameters<typeof readBattery>[0];
-      log.battery = {...readBattery(signals,hint), scores:batteryScores(signals,hint)};
-    }
-    if (quantile !== undefined) {
-      if (!answers.ordinal) return keep('invalid_response');
-      const level = ordinalQuantile(answers.ordinal, quantile);
-      // Only trust the model key supplied by the Pi host, never a provider answer.
-      const [provider, ...model] = (log.classifier ?? '').split('/');
-      const eligible = isJevProvider(provider) && isJevModel(model.join('/'));
-      log.ordinal = {quantile, level, eligible};
-      if (eligible) log.proposed_difficulty = level * 0.75;
-    }
-    const score = answers.difficulty?.score;
-    if (policy.rate_difficulty === true && typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 3) {
-      log.proposed_difficulty = score;
-      scoreConfidence = answers.difficulty?.confidence;
-    }
+    scoreConfidence = recordDifficulty(log, answers, hint, probe);
     const proposed = answer(answers.intent, criteria);
     const blocker = answer(answers.blocker, blockers);
     log.proposed = proposed.choice;

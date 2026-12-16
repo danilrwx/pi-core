@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jiti } from "./host.mjs";
 
-const { estimateTools, default: context } = await jiti.import("../extensions/usage/context.ts");
+const { estimateTools } = await jiti.import("../extensions/usage/context.ts");
+const { default: context } = await jiti.import("../extensions/usage/index.ts");
 
 test("tool estimates count serialized active schemas without metadata or inactive tools", () => {
   const active = { name: "read", description: "Get file", parameters: { type: "string", enum: ["a", "b"] } };

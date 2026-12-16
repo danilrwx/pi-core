@@ -14,7 +14,6 @@
     ]
   },
   "include": [
-    "extensions/permission/*.ts",
     "extensions/golangci-lint/*.ts",
     "extensions/sessions/*.ts",
     "extensions/background-jobs/*.ts",

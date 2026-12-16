@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 
 export interface NeedsInput {
-  kind: "question" | "permission";
+  kind: "question";
   title: string;
   body?: string;
 }

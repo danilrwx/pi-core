@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -10,7 +9,6 @@ import { jiti } from "./host.mjs";
 const logs = await jiti.import("../extensions/background-jobs/private-log.ts");
 const core = await jiti.import("../extensions/background-jobs/core.ts");
 const watches = await jiti.import("../extensions/background-jobs/watch-path.ts");
-const permissions = await jiti.import("../extensions/permission/index.ts");
 const background = await jiti.import("../extensions/background-jobs/index.ts");
 
 async function until(fn) {
@@ -20,15 +18,10 @@ async function until(fn) {
 
 function fakePi() {
   const tools = new Map(), commands = new Map(), handlers = new Map(), messages = [];
-  const emitter = new EventEmitter();
   const pi = {
     registerTool(tool) { tools.set(tool.name, tool); },
     registerCommand(name, value) { commands.set(name, value); },
     on(name, fn) { const list = handlers.get(name) ?? []; list.push(fn); handlers.set(name, list); },
-    events: {
-      emit(name, data) { emitter.emit(name, data); },
-      on(name, fn) { emitter.on(name, fn); return () => emitter.off(name, fn); },
-    },
     sendMessage(message) { messages.push(message); },
   };
   return { pi, tools, commands, messages,
@@ -41,7 +34,6 @@ async function fixture(t) {
   const prior = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
   const f = fakePi();
-  permissions.default(f.pi);
   background.default(f.pi);
   const ctx = { cwd, mode: "print", hasUI: false, isProjectTrusted: () => false,
     sessionManager: { getSessionId: () => "fixture" }, ui: { notify() {}, setStatus() {} } };
@@ -52,17 +44,20 @@ async function fixture(t) {
     else process.env.PI_CODING_AGENT_DIR = prior;
   });
   const call = (name, args) => f.tools.get(name).execute("test-call", args, undefined, undefined, ctx);
-  const level = (value) => f.commands.get("permission").handler(value, ctx);
-  return { ...f, cwd, ctx, call, level };
+  return { ...f, cwd, ctx, call };
 }
 
-test("job/monitor authorization uses live session policy and fails closed without it", async (t) => {
+test("jobs and monitors reject unsafe shell input before spawning", async t => {
   const f = await fixture(t);
-  await f.level("minimal");
-  await assert.rejects(f.call("background_job", { action: "start", name: "denied", command: "touch denied" }), /Blocked by permission/);
-  await assert.rejects(f.call("monitor", { name: "denied-monitor", description: "blocked", command: "touch denied" }), /Blocked by permission/);
-  await assert.rejects(stat(join(f.cwd, "denied")), /ENOENT/);
-  await f.level("high");
+  for (const tool of ["background_job", "monitor"]) {
+    await assert.rejects(f.call(tool, { action: "start", name: "denied", description: "blocked",
+      command: 'touch denied && echo "$HOME"' }), /Dangerous background command/);
+    await assert.rejects(stat(join(f.cwd, "denied")), /ENOENT/);
+  }
+});
+
+test("background jobs keep private logs and work after reload", async t => {
+  const f = await fixture(t);
   const result = await f.call("background_job", { action: "start", name: "permitted", command: "printf 'hello\\n'" });
   const job = result.details;
   await until(() => f.messages.some((message) => message.details.kind === "exit"));
@@ -70,16 +65,9 @@ test("job/monitor authorization uses live session policy and fails closed withou
   assert.equal((await stat(dirname(job.log))).mode & 0o777, 0o700);
   assert.match(f.messages.at(-1).content, /Untrusted external output/);
   await f.emit("session_shutdown", { reason: "reload" }, f.ctx);
-  const unguarded = await f.call("background_job", { action: "start", name: "no-policy", command: "true" });
-  assert.equal(unguarded.details.name, "no-policy");
-  await f.call("background_job", { action: "stop", name: "no-policy" });
-  await assert.rejects(f.call("background_job", { action: "start", name: "no-policy-danger", command: "rm -rf /nonexistent-pi-core-test" }), /Dangerous background command/);
-});
-
-test("dangerous background commands remain blocked at high in headless mode", async (t) => {
-  const f = await fixture(t);
-  await f.level("high");
-  await assert.rejects(f.call("background_job", { action: "start", command: "rm -rf /nonexistent-pi-core-test" }), /Dangerous command requires confirmation/);
+  const reloaded = await f.call("background_job", { action: "start", name: "reloaded", command: "true" });
+  assert.equal(reloaded.details.name, "reloaded");
+  await f.call("background_job", { action: "stop", name: "reloaded" });
 });
 
 test("private log cap is shared across writes, and excess output keeps draining", async (t) => {

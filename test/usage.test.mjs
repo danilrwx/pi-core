@@ -108,7 +108,7 @@ test("the panel has five periods and shows cost, tokens, cache and hit rate", ()
   // Another tab is another period, and the context bar belongs to the session only.
   const month = renderUsage(usage, 100, theme, "month").join("\n");
   assert.match(month, /since the 1st/);
-  assert.doesNotMatch(month, /context /);
+  assert.doesNotMatch(month, /context [█░]/);
   assert.match(month, /no recorded model usage in this period/);
   assert.equal(summaryFor(usage, "month"), empty);
   assert.equal(summaryFor(usage, "all"), summary);
@@ -143,4 +143,57 @@ test("the month period starts on the 1st and is its own summary", () => {
   ];
   assert.equal(data.summarize(points, data.startOfMonth(now), now + 1).messages, 1);
   assert.equal(data.summarize(points, data.startOfDay(now), now + 1).messages, 0);
+});
+
+test("cache and context shortcuts share lazy usage tabs and session-scoped clear", async () => {
+  const commands = {}, hooks = {}, notices = [];
+  let reads = 0, panel, session = "a", redraw;
+  usageExtension({
+    registerCommand(name, spec) { commands[name] = spec.handler; },
+    on(name, fn) { hooks[name] = fn; },
+    getCommands() { reads++; return [{ source: "skill", name: "skill:example" }]; },
+    getActiveTools: () => [], getAllTools: () => [],
+  });
+  const ctx = {
+    hasUI: true, cwd: process.cwd(), getSystemPrompt: () => "prompt",
+    getContextUsage: () => ({ tokens: 80, contextWindow: 100 }),
+    sessionManager: { getSessionId: () => session, getEntries: () => [], getBranch: () => [] },
+    ui: {
+      notify: text => notices.push(text),
+      custom(factory) {
+        panel = factory({ requestRender() { redraw?.(); } }, theme, {}, () => {});
+      },
+    },
+  };
+  const text = (width = 80) => panel.render(width).join("\n");
+  async function jump(key) {
+    const ready = Promise.withResolvers();
+    redraw = () => { if (!text().includes("Loading…")) ready.resolve(); };
+    panel.handleInput(key);
+    await ready.promise;
+  }
+  for (session of ["b", "a"]) hooks.turn_end({ message: { role: "assistant", usage: { input: 10, cacheRead: 90 } } }, ctx);
+  await commands.cache("", ctx);
+  assert.match(text(), /usage · cache/);
+  assert.match(text(), /90% cached/);
+  assert.equal(reads, 0);
+  await jump("8");
+  assert.match(text(), /80\.0% used/);
+  assert.match(text(56), /Skills \(1\): example/);
+  assert.match(text(56), /1-8 jump/);
+  await jump("7");
+  assert.match(text(), /90% cached/);
+  await jump("l");
+  assert.match(text(), /usage · context/);
+  assert.equal(reads, 1);
+  await commands.context("", ctx);
+  assert.match(text(), /usage · context/);
+  await commands.cache("clear", ctx);
+  assert.match(notices.at(-1), /cleared/);
+  ctx.hasUI = false;
+  await commands.cache("", ctx);
+  assert.match(notices.at(-1), /No turns/);
+  session = "b";
+  await commands.cache("", ctx);
+  assert.match(notices.at(-1), /90% cached/);
 });

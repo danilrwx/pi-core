@@ -1,4 +1,5 @@
 import type { ClassifierAnswer, ClassifierContext } from '@earendil-works/pi-ai';
+import { rankRelevance } from '../lib/relevance.ts';
 
 // Each index is private to one already approved branch. No session IDs, filenames,
 // tool arguments or original message objects are part of the classifier request.
@@ -130,17 +131,12 @@ export function retrievalPlan(messages: string[], question: string) {
     }])),
   };
   function select(answers: Record<string, ClassifierAnswer>, threshold: number): string | undefined {
-    const selected: { index: number; probability: number }[] = [];
-    for (const [i, candidate] of ranked.entries()) {
-      const answer = answers?.[`c${i}`];
-      if (answer?.type !== 'bool' || !Number.isFinite(answer.probability) || answer.probability < 0 || answer.probability > 1) return;
-      if (answer.probability >= threshold) selected.push({ index: candidate.index, probability: answer.probability });
-    }
-    if (!selected.length) return;
-    selected.sort((a, b) => b.probability - a.probability);
+    const selected = rankRelevance(answers, ranked.length, threshold);
+    if (!selected?.length) return;
     // Only approved blocks and their immediate neighbors provide context.
     const keep = new Set<number>();
-    for (const { index } of selected.slice(0, 2)) {
+    for (const hit of selected.slice(0, 2)) {
+      const { index } = ranked[hit.index];
       for (const n of [index - 1, index, index + 1]) if (blocks[n]) keep.add(n);
     }
     if (keep.size === blocks.length) return;

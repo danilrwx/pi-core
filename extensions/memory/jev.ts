@@ -2,6 +2,7 @@ import type { ClassifierContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Memory } from "./store.js";
 
+import { rankRelevance } from "../lib/relevance.ts";
 import { classifiers, classify } from "../lib/classifier.ts";
 import { featureConfig } from "../lib/classifier-config.ts";
 export const JEV_POLICY = "memory-relevance-v3";
@@ -114,17 +115,12 @@ export async function classifyMemories(
 
   try {
     const {key, result} = await ask(ctx, {state, questions}, timeoutMs);
-    const selected: JevSelection[] = [];
-    for (let index = 0; index < state.candidates.length; index++) {
-      const answer = result.answers?.[`c${index}`];
-      if (answer?.type !== "bool" || !Number.isFinite(answer.probability) || answer.probability < 0 || answer.probability > 1) {
-        throw new Error("Invalid memory classifier answer");
-      }
-      const { probability } = answer;
-      if (probability >= threshold) selected.push({ id: memoryKey(candidates[index]), probability });
-    }
-    selected.sort((a, b) => b.probability - a.probability);
-    return { selected: selected.slice(0, RECALL_LIMIT), model: key, usage: result.usage };
+    const ranked = rankRelevance(result.answers, state.candidates.length, threshold);
+    if (!ranked) throw new Error("Invalid memory classifier answer");
+    const selected = ranked.slice(0, RECALL_LIMIT).map(({ index, probability }) => ({
+      id: memoryKey(candidates[index]), probability,
+    }));
+    return { selected, model: key, usage: result.usage };
   } catch (error) {
     if (!ctx.signal?.aborted) recordFailure();
     return { selected: [], model: resolved.key, error: error instanceof Error ? error.message : String(error) };

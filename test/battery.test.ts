@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { batteryQuestions, batteryScores, readBattery } from '../flow/battery.ts';
 import { isRouteRequest, route } from '../flow/routing.ts';
-import { batteryCases, batteryReport, quantileCases, quantileReport } from '../extensions/classifier/battery-benchmark.ts';
-import { benchmarkPrompts } from '../extensions/classifier/prompt-benchmark.ts';
+import { batteryCases, batteryReport, quantileCases, quantileReport } from '../benchmarks/jev/battery-benchmark.ts';
+import { benchmarkPrompts } from '../benchmarks/jev/prompt-benchmark.ts';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
 const flag = (probability:number) => ({type:'bool' as const, probability});

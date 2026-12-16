@@ -7,7 +7,7 @@ import { featureConfig, classifierConfig, saveClassifier, configPath, setFeature
 import { classify } from '../extensions/lib/classifier.ts';
 import { classifierStats } from '../extensions/lib/classifier-stats.ts';
 import register from '../extensions/classifier/index.ts';
-import { compare, summarize } from '../extensions/classifier/compare.ts';
+import { compare, summarize } from '../benchmarks/jev/compare.ts';
 
 function isolate(t:TestContext) {
   const dir = mkdtempSync(join(tmpdir(),'features-'));
@@ -122,7 +122,7 @@ test('automatic defaults skip unauthorized private consumers and honor explicit 
 });
 
 test('benchmark sets are balanced, independent and preserve the original six cases',async()=>{
-  const {cases,holdout} = await import('../extensions/classifier/cases.ts');
+  const {cases,holdout} = await import('../benchmarks/jev/cases.ts');
   assert.equal(cases.filter(c=>c.original).length,6);
   assert.equal(new Set([...cases,...holdout].map(c=>c.text)).size,72);
   for (const [samples,count] of [[cases,2],[holdout,1]] as const) {

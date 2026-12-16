@@ -229,6 +229,46 @@ export default function memory(pi: ExtensionAPI) {
     },
   });
 
+  function parseRule(rest: string[]) {
+    const separator = rest.indexOf("=>");
+    if (separator <= 0 || separator === rest.length-1) throw new Error("Usage: /memory rule <condition> => <lesson>");
+    const trigger = rest.slice(0,separator).join(" ");
+    const text = rest.slice(separator+1).join(" ");
+    if (trigger.length > 240) throw new Error("Condition must not exceed 240 characters");
+    if (looksLikeSecret(trigger) || looksLikeSecret(text)) throw new Error("Refusing to store a secret in a memory rule");
+    return { trigger, text, type: "feedback" as const };
+  }
+
+  async function jevCommand(context: ExtensionContext, value?: string) {
+    if (value === "on" || value === "off" || value === "shadow") {
+      const config = featureConfig("memory");
+      const current = mode(config);
+      if (value !== "off") {
+        const resolved = resolveJev(context);
+        if (!resolved) return classifierError(context, 'No memory classifier available; using keyword search');
+        if (value === "on" && current !== "on" && config.mode !== "on" && reviewedModel !== resolved.key) {
+          return context.ui.notify("Run /memory jev shadow and review a successful recall first.", "warning");
+        }
+        if (current === "off" && config.mode === "off" &&
+            !await context.ui.confirm("Enable memory classification for this session?",
+              `Prompts and note summaries may be sent to ${config.order.join(" → ")}.`)) return;
+      }
+      sessionMode = value;
+      reviewedModel = undefined;
+      context.ui.notify(`Jev memory recall ${value}.`, "info");
+      return;
+    }
+    if (value === "clear-cache") { await cache.clear(); context.ui.notify("Jev decision cache cleared.", "info"); return; }
+    const resolved = resolveJev(context);
+    const size = await cache.size();
+    context.ui.notify([
+      `Jev recall: ${mode()} · model: ${resolved?.key ?? "unavailable"}`,
+      `last model: ${stats.lastModel}`,
+      `cache: ${size} entries · hits ${stats.hits} · misses ${stats.misses} · calls ${stats.calls} · errors ${stats.errors}`,
+      ...(stats.lastUsage ? [`last usage: ${JSON.stringify(stats.lastUsage)}`] : []),
+    ].join("\n"), "info"); return;
+  }
+
   pi.registerCommand("memory", {
     description: "Long-term memory: /memory | add <text> | rule <condition> => <lesson> | search <query> | forget <id> | clear project|global | import claude | auto on|off | stats | feedback <scope/id> useful|miss | migrate preview | review [query] | jev shadow|on|off|status|clear-cache",
     getArgumentCompletions: (prefix) => completeArgs(prefix, ["add", "rule", "search", "forget", "clear", "list", "import", "auto", "stats", "feedback", "migrate", "review", "jev"], { migrate: ["preview"], import: ["claude"], auto: ["on", "off"], jev: ["shadow", "on", "off", "status", "clear-cache"] },
@@ -236,23 +276,13 @@ export default function memory(pi: ExtensionAPI) {
     handler: async (args, context) => {
       const [action = "list", ...rest] = args.trim().split(/\s+/).filter(Boolean);
       try {
-        if (action === "rule") {
-          const separator = rest.indexOf("=>");
-          if (separator <= 0 || separator === rest.length-1) throw new Error("Usage: /memory rule <condition> => <lesson>");
-          const trigger = rest.slice(0,separator).join(" ");
-          const text = rest.slice(separator+1).join(" ");
-          if (trigger.length > 240) throw new Error("Condition must not exceed 240 characters");
-          if (looksLikeSecret(trigger) || looksLikeSecret(text)) throw new Error("Refusing to store a secret in a memory rule");
-          const result = await addMemory(context.cwd,{trigger,text,type:"feedback"});
+        if (action === "rule" || action === "add") {
+          if (!rest.length && action === "add") return context.ui.notify("Usage: /memory add <text>", "info");
+          const input = action === "rule" ? parseRule(rest) : { text: rest.join(" ") };
+          const result = await addMemory(context.cwd, { ...input, scope: "project" });
           if (!result.duplicate) invalidate();
-          context.ui.notify(`${result.duplicate ? "Already stored" : "Saved"} ${result.memory.id} (project)`,"info"); return;
-        }
-        if (action === "add") {
-          const text = rest.join(" ");
-          if (!text) { context.ui.notify("Usage: /memory add <text>", "info"); return; }
-          const result = await addMemory(context.cwd, { text, scope: "project" });
-          if (!result.duplicate) invalidate();
-          context.ui.notify(`${result.duplicate ? "Already stored" : "Saved"} ${result.memory.id} (project)`, "info"); return;
+          context.ui.notify(`${result.duplicate ? "Already stored" : "Saved"} ${result.memory.id} (project)`, "info");
+          return;
         }
         if (action === "auto") {
           const value = rest[0];
@@ -284,36 +314,7 @@ export default function memory(pi: ExtensionAPI) {
           context.ui.notify(await reviewMemories(context, notes, mode() !== "off"), "info");
           return;
         }
-        if (action === "jev") {
-          const value = rest[0];
-          if (value === "on" || value === "off" || value === "shadow") {
-            const config = featureConfig("memory");
-            const current = mode(config);
-            if (value !== "off") {
-              const resolved = resolveJev(context);
-              if (!resolved) return classifierError(context, 'No memory classifier available; using keyword search');
-              if (value === "on" && current !== "on" && config.mode !== "on" && reviewedModel !== resolved.key) {
-                return context.ui.notify("Run /memory jev shadow and review a successful recall first.", "warning");
-              }
-              if (current === "off" && config.mode === "off" &&
-                  !await context.ui.confirm("Enable memory classification for this session?",
-                    `Prompts and note summaries may be sent to ${config.order.join(" → ")}.`)) return;
-            }
-            sessionMode = value;
-            reviewedModel = undefined;
-            context.ui.notify(`Jev memory recall ${value}.`, "info");
-            return;
-          }
-          if (value === "clear-cache") { await cache.clear(); context.ui.notify("Jev decision cache cleared.", "info"); return; }
-          const resolved = resolveJev(context);
-          const size = await cache.size();
-          context.ui.notify([
-            `Jev recall: ${mode()} · model: ${resolved?.key ?? "unavailable"}`,
-            `last model: ${stats.lastModel}`,
-            `cache: ${size} entries · hits ${stats.hits} · misses ${stats.misses} · calls ${stats.calls} · errors ${stats.errors}`,
-            ...(stats.lastUsage ? [`last usage: ${JSON.stringify(stats.lastUsage)}`] : []),
-          ].join("\n"), "info"); return;
-        }
+        if (action === "jev") return await jevCommand(context, rest[0]);
         if (action === "import") {
           if (rest[0] !== "claude") { context.ui.notify("Usage: /memory import claude", "info"); return; }
           const count = await importClaude(context.cwd);

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="320" viewBox="0 0 1080 320" role="img" aria-labelledby="title desc">
+  <title id="title">pi-core — Keep the signal.</title>
+  <desc id="desc">Example of a compact test log. The first and last tests and the summary stay visible. A marker replaces 98 passing test lines.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.35"><stop stop-color="#0a1220"/><stop offset="1" stop-color="#102c36"/></linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="1" fill="#8ebfc8" opacity=".15"/></pattern>
+  </defs>
+  <rect width="1080" height="320" rx="20" fill="url(#bg)"/>
+  <rect width="1080" height="320" rx="20" fill="url(#dots)"/>
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace">
+    <path d="M59 68l14 12-14 12m22 0h19" fill="none" stroke="#5eead4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="118" y="87" font-size="17" letter-spacing="3" fill="#93c5d3">PI EXTENSIONS</text>
+    <text x="52" y="185" font-weight="700" font-size="92" letter-spacing="-6" fill="#f1f5f9">pi<tspan fill="#5eead4">-</tspan>core</text>
+    <text x="58" y="246" font-size="30" fill="#b7d2df">Keep the signal.</text>
+    <g transform="translate(504 34)">
+      <rect width="528" height="252" rx="14" fill="#080f1c" stroke="#345363" stroke-width="2"/>
+      <path d="M1 52h526" stroke="#263c4c"/>
+      <g fill="#567684"><circle cx="27" cy="26" r="5"/><circle cx="45" cy="26" r="5"/><circle cx="63" cy="26" r="5"/></g>
+      <text x="264" y="33" text-anchor="middle" font-size="18" fill="#aac6d3">node --test</text>
+      <g font-size="23" fill="#d5e4ed">
+        <text x="26" y="90">ok 1 - parser case 1</text>
+        <rect x="16" y="102" width="496" height="36" rx="6" fill="#103433"/>
+        <text x="26" y="128" fill="#5eead4">[98 passing tests omitted]</text>
+        <text x="26" y="166">ok 100 - parser case 100</text>
+        <text x="26" y="204" fill="#93adc0"># pass 100</text>
+        <text x="26" y="234" fill="#93adc0"># fail 0</text>
+      </g>
+    </g>
+  </g>
+</svg>

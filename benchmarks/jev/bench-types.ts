@@ -1,5 +1,5 @@
 import type { ClassifierContext } from '@earendil-works/pi-ai';
-import type { Feature } from '../lib/classifier-config.ts';
+import type { Feature } from '../../extensions/lib/classifier-config.ts';
 
 export interface BenchCase {
   id: string;

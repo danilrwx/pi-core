@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { benchmark, dataset, decode } from '../extensions/classifier/benchmark.ts';
+import { benchmark, dataset, decode } from '../benchmarks/jev/benchmark.ts';
 import { features } from '../extensions/lib/classifier-config.ts';
 
 test('Jev probes are distinct and never include labels in the request envelope', () => {

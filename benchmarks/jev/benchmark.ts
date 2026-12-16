@@ -1,6 +1,6 @@
 import type { ClassifierAnswer, ClassifierContext } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { classifiers, probeClassifier } from '../lib/classifier.ts';
+import { classifiers, probeClassifier } from '../../extensions/lib/classifier.ts';
 import { freshOperations } from './fresh-operations.ts';
 import { freshRelevance } from './fresh-relevance.ts';
 import { freshRouting } from './fresh-routing.ts';

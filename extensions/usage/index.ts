@@ -1,5 +1,5 @@
 import cacheGuard from "./cache.ts";
-import contextExtension from "./context.ts";
+import contextExtension, { collectContext, contextText, renderContext } from "./context.ts";
 import cacheWarming from "./warming.ts";
 import { classifierStats } from "../lib/classifier-stats.ts";
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -33,7 +33,8 @@ export function summaryFor(data: UsageData, period: UsagePeriod): Summary {
   }
 }
 
-const tabs = [...USAGE_PERIODS, { key: "classifiers", label: "classifiers" }] as const;
+const tabs = [...USAGE_PERIODS, { key: "classifiers", label: "classifiers" },
+  { key: "cache", label: "cache" }, { key: "context", label: "context" }] as const;
 type Tab = typeof tabs[number]["key"];
 
 export function renderTabs(active: Tab, width: number, theme: ThemeLike): string {
@@ -42,7 +43,10 @@ export function renderTabs(active: Tab, width: number, theme: ThemeLike): string
     if (period.key === active) return theme.bg ? theme.bg("selectedBg", theme.fg("text", text)) : theme.bold(text);
     return theme.fg("muted", text);
   });
-  return truncateToWidth(parts.join(width < 64 ? "" : " "), width, "…");
+  const strip = parts.join(width < 76 ? "" : " ");
+  if (visibleWidth(strip) <= width) return strip;
+  const compact = parts.map((part, i) => tabs[i].key === active ? part : theme.fg("muted", String(i + 1)));
+  return truncateToWidth(compact.join(" "), width, "…");
 }
 
 interface Column {
@@ -112,15 +116,17 @@ export function renderClassifiers(rows: ReturnType<typeof classifierStats>, widt
   return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
 
-export function renderUsage(data: UsageData, width: number, theme: ThemeLike, active: Tab = "session"): string[] {
+export function renderUsage(data: UsageData, width: number, theme: ThemeLike, active: UsagePeriod | "classifiers" = "session"): string[] {
   const w = Math.max(40, width);
-  if (active === "classifiers") return [renderTabs(active, w, theme), theme.fg("dim", "─".repeat(w)), ...renderClassifiers(classifierStats(), w)];
+  const body = active === "classifiers" ? renderClassifiers(classifierStats(), w) : renderPeriod(data, w, theme, active);
+  return [renderTabs(active, w, theme), theme.fg("dim", "─".repeat(w)), ...body];
+}
+
+function renderPeriod(data: UsageData, w: number, theme: ThemeLike, active: UsagePeriod): string[] {
   const summary = summaryFor(data, active);
   const prompt = summary.input + summary.cacheRead + summary.cacheWrite;
   const lines: string[] = [];
 
-  lines.push(renderTabs(active, w, theme));
-  lines.push(theme.fg("dim", "─".repeat(w)));
   lines.push(`${theme.fg("accent", theme.bold(formatCost(summary)))}${theme.fg("dim", `   ${summary.messages} messages · ${formatTokens(prompt + summary.output)} tokens`)}`);
   lines.push([
     theme.fg("muted", "in "), theme.fg("text", formatTokens(summary.input)),
@@ -164,66 +170,97 @@ function usageText(data: UsageData): string {
   return ["Usage", ...sections, "", table, "", ...renderPrices(data.prices ?? [], 100), "", ...renderClassifiers(classifierStats(), 100)].join("\n");
 }
 
-async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
-  const data = await collectUsage(ctx);
+type Cache = ReturnType<typeof cacheGuard>;
+
+async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, cache: Cache, start: "session" | "context" | "cache") {
   if (!ctx.hasUI) {
-    pi.sendMessage({ customType: "usage", content: usageText(data), display: true }, { triggerTurn: false });
+    if (start === "cache") return ctx.ui.notify(cache.report(ctx), "info");
+    const content = start === "context" ? contextText(await collectContext(pi, ctx)) : usageText(await collectUsage(ctx));
+    pi.sendMessage({ customType: start === "context" ? "context" : "usage", content, display: true }, { triggerTurn: false });
     return;
   }
-  const open = async (start: UsagePeriod) => ctx.ui.custom<void>((tui, theme, _keys, done) => {
-    let index = Math.max(0, tabs.findIndex((period) => period.key === start));
-    let width = -1;
+
+  // One snapshot per expensive source, shared by every visit in this overlay.
+  let usage: Promise<UsageData> | undefined;
+  let context: ReturnType<typeof collectContext> | undefined;
+  type Render = (width: number, theme: Theme) => string[];
+  async function load(tab: Tab): Promise<Render> {
+    if (tab === "context") {
+      const data = await (context ??= collectContext(pi, ctx));
+      return (width, theme) => renderContext(data, width, theme);
+    }
+    if (tab === "cache") return width => cache.report(ctx).split("\n").flatMap(line => wrapTextWithAnsi(line, width));
+    if (tab === "classifiers") return width => renderClassifiers(classifierStats(), width);
+    const data = await (usage ??= collectUsage(ctx));
+    return (width, theme) => renderPeriod(data, width, theme, tab);
+  }
+  let render = await load(start);
+  await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+    let index = tabs.findIndex(tab => tab.key === start);
     let offset = 0;
-    let lines: string[] = [];
-    const rows = () => tui.terminal?.rows ?? 40;
+    let body: string[] = [];
+    let width = -1;
+    async function select(next: number) {
+      index = next;
+      offset = 0;
+      render = () => ["Loading…"];
+      width = -1;
+      tui.requestRender();
+      const loaded = await load(tabs[next].key).catch(() => () => ["Could not load this view."]);
+      if (next !== index) return;
+      render = loaded;
+      width = -1;
+      tui.requestRender();
+    }
     return {
       render(currentWidth: number) {
-        if (currentWidth === width) return lines;
-        width = currentWidth;
-        const period = tabs[index].key;
-        const body = renderUsage(data, Math.max(20, currentWidth - 4), theme as unknown as ThemeLike, period);
-        const maxBody = Math.max(6, Math.floor(rows() * 0.8) - 5);
+        const tab = tabs[index].key;
+        const inner = Math.max(20, currentWidth - 4);
+        if (width !== currentWidth) {
+          body = render(inner, theme);
+          width = currentWidth;
+        }
+        const maxBody = Math.max(1, Math.floor((tui.terminal?.rows ?? 40) * 0.8) - 6);
         offset = Math.min(offset, Math.max(0, body.length - maxBody));
-        lines = frameLines({
-          theme: theme as unknown as Theme,
-          title: `usage · ${period}`,
-          width: currentWidth,
-          body: body.slice(offset, offset + maxBody),
-          footer: [theme.fg("dim", "←/→ or tab · 1-6 jump · ↑/↓ scroll · Esc close")],
+        return frameLines({
+          theme, title: `usage · ${tab}`, width: currentWidth,
+          body: [renderTabs(tab, inner, theme), theme.fg("dim", "─".repeat(inner)), ...body.slice(offset, offset + maxBody)],
+          footer: [theme.fg("dim", "←/→ or tab · 1-8 jump · ↑/↓ scroll · Esc close")],
         });
-        return lines;
       },
       handleInput(input: string) {
         const step = matchesKey(input, "right") || matchesKey(input, "tab") || input === "l" ? 1
           : matchesKey(input, "left") || matchesKey(input, "shift+tab") || input === "h" ? -1 : 0;
         if (matchesKey(input, "up") || matchesKey(input, "down")) {
           offset = Math.max(0, offset + (matchesKey(input, "up") ? -1 : 1));
-          width = -1; tui.requestRender(); return;
-        }
-        if (step) {
-          offset = 0;
-          index = (index + step + tabs.length) % tabs.length;
-          width = -1;
           tui.requestRender();
-          return;
-        }
-        const digit = /^[1-6]$/.test(input) ? Number(input) - 1 : undefined;
-        if (digit !== undefined) { index = digit; offset = 0; width = -1; tui.requestRender(); return; }
-        if (matchesKey(input, "escape") || input === "q" || matchesKey(input, "return")) done();
+        } else if (step) void select((index + step + tabs.length) % tabs.length);
+        else if (/^[1-8]$/.test(input)) void select(Number(input) - 1);
+        else if (matchesKey(input, "escape") || matchesKey(input, "ctrl+c") || input.toLowerCase() === "q" || matchesKey(input, "return")) done();
       },
       invalidate() { width = -1; },
     };
   }, { overlay: true, overlayOptions: { width: "80%", maxHeight: "80%", minWidth: 56, anchor: "center" } });
-
-  await open("session");
 }
 
 export default function usage(pi: ExtensionAPI): void {
-  cacheGuard(pi);
+  const cache = cacheGuard(pi);
   contextExtension(pi);
   cacheWarming(pi);
+  pi.registerCommand("cache", {
+    description: "Prompt-cache hit history for this session (/cache clear)",
+    handler: async (args, ctx) => {
+      if (args.trim() !== "clear") return showUsage(pi, ctx, cache, "cache");
+      cache.clear(ctx);
+      ctx.ui.notify("Cache history cleared.", "info");
+    },
+  });
+  pi.registerCommand("context", {
+    description: "Show loaded context overview",
+    handler: async (_args, ctx) => showUsage(pi, ctx, cache, "context"),
+  });
   pi.registerCommand("usage", {
-    description: "Usage by period, current model rates, cache hits and process classifier stats",
-    handler: async (_args, ctx) => showUsage(pi, ctx),
+    description: "Usage by period, model rates, classifiers, cache history and context",
+    handler: async (_args, ctx) => showUsage(pi, ctx, cache, "session"),
   });
 }

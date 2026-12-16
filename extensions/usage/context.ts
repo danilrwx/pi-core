@@ -8,9 +8,8 @@
  * - current context window usage + session totals (tokens/cost)
  */
 
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
-import { DynamicBorder } from "@earendil-works/pi-coding-agent";
-import { Container, Key, Text, matchesKey, type Component, type TUI } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, Theme, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import { wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -176,7 +175,7 @@ function shortenPath(p: string, cwd: string): string {
 }
 
 function renderUsageBar(
-	theme: any,
+	theme: Theme,
 	parts: { system: number; tools: number; convo: number; remaining: number },
 	total: number,
 	width: number,
@@ -232,141 +231,84 @@ type ContextViewData = {
 	session: { totalTokens: number; totalCost: string };
 };
 
-class ContextView implements Component {
-	private tui: TUI;
-	private theme: any;
-	private onDone: () => void;
-	private data: ContextViewData;
-	private container: Container;
-	private body: Text;
-	private cachedWidth?: number;
+export function renderContext(data: ContextViewData, width: number, theme: Theme): string[] {
+	const muted = (s: string) => theme.fg("muted", s);
+	const dim = (s: string) => theme.fg("dim", s);
+	const text = (s: string) => theme.fg("text", s);
 
-	constructor(tui: TUI, theme: any, data: ContextViewData, onDone: () => void) {
-		this.tui = tui;
-		this.theme = theme;
-		this.data = data;
-		this.onDone = onDone;
+	const lines: string[] = [];
 
-		this.container = new Container();
-		this.container.addChild(new DynamicBorder((s) => theme.fg("accent", s)));
-		this.container.addChild(
-			new Text(
-				theme.fg("accent", theme.bold("Context")) + theme.fg("dim", "  (Esc/q/Enter to close)"),
-				1,
-				0,
-			),
-		);
-		this.container.addChild(new Text("", 1, 0));
-
-		this.body = new Text("", 1, 0);
-		this.container.addChild(this.body);
-
-		this.container.addChild(new Text("", 1, 0));
-		this.container.addChild(new DynamicBorder((s) => theme.fg("accent", s)));
-	}
-
-	private rebuild(width: number): void {
-		const muted = (s: string) => this.theme.fg("muted", s);
-		const dim = (s: string) => this.theme.fg("dim", s);
-		const text = (s: string) => this.theme.fg("text", s);
-
-		const lines: string[] = [];
-
-		// Window + bar
-		if (!this.data.usage) {
-			lines.push(muted("Window: ") + dim("(unknown)"));
-		} else {
-			const u = this.data.usage;
-			lines.push(
-				muted("Window: ") +
-					text(`~${u.effectiveTokens.toLocaleString()} / ${u.contextWindow.toLocaleString()}`) +
-					muted(`  (${u.percent.toFixed(1)}% used, ~${u.remainingTokens.toLocaleString()} left)`),
-			);
-
-			// bar width tries to fit within the viewport
-			const barWidth = Math.max(10, Math.min(36, width - 10));
-
-			// The last provider-reported prompt already includes system and tool tokens.
-			const system = Math.min(this.data.systemPromptTokens, u.effectiveTokens);
-			const tools = Math.min(this.data.toolsTokens, u.effectiveTokens - system);
-			const bar =
-				renderUsageBar(
-					this.theme,
-					{
-						system,
-						tools,
-						convo: u.effectiveTokens - system - tools,
-						remaining: u.remainingTokens,
-					},
-					u.contextWindow,
-					barWidth,
-				) +
-				" " +
-				dim("sys") +
-				this.theme.fg("accent", "█") +
-				" " +
-				dim("tools") +
-				this.theme.fg("warning", "█") +
-				" " +
-				dim("convo") +
-				this.theme.fg("success", "█") +
-				" " +
-				dim("free") +
-				this.theme.fg("dim", "█");
-			lines.push(bar);
-		}
-
-		lines.push("");
-
-		lines.push(muted("System: ") + text(this.data.system));
-		lines.push(muted("Tools: ") + text(this.data.tools));
-
-		lines.push(muted(`AGENTS (${this.data.agentFiles.length}): `) + text(this.data.agentFiles.length ? joinComma(this.data.agentFiles) : "(none)"));
-		lines.push("");
-		lines.push(muted(`Extensions (${this.data.extensions.length}): `) + text(this.data.extensions.length ? joinComma(this.data.extensions) : "(none)"));
-
-		const loaded = new Set(this.data.loadedSkills);
-		const skillsRendered = this.data.skills.length
-			? joinCommaStyled(
-					this.data.skills,
-					(name) => (loaded.has(name) ? this.theme.fg("success", name) : this.theme.fg("muted", name)),
-					this.theme.fg("muted", ", "),
-				)
-			: "(none)";
-		lines.push(muted(`Skills (${this.data.skills.length}): `) + skillsRendered);
-		lines.push("");
+	// Window + bar
+	if (!data.usage) {
+		lines.push(muted("Window: ") + dim("(unknown)"));
+	} else {
+		const u = data.usage;
 		lines.push(
-			muted("Session: ") +
-				text(`${this.data.session.totalTokens.toLocaleString()} tokens`) +
-				muted(" · ") +
-				text(this.data.session.totalCost),
+			muted("Window: ") +
+				text(`~${u.effectiveTokens.toLocaleString()} / ${u.contextWindow.toLocaleString()}`) +
+				muted(`  (${u.percent.toFixed(1)}% used, ~${u.remainingTokens.toLocaleString()} left)`),
 		);
 
-		this.body.setText(lines.join("\n"));
-		this.cachedWidth = width;
+		// bar width tries to fit within the viewport
+		const barWidth = Math.max(10, Math.min(36, width - 30));
+
+		// The last provider-reported prompt already includes system and tool tokens.
+		const system = Math.min(data.systemPromptTokens, u.effectiveTokens);
+		const tools = Math.min(data.toolsTokens, u.effectiveTokens - system);
+		const bar =
+			renderUsageBar(
+				theme,
+				{
+					system,
+					tools,
+					convo: u.effectiveTokens - system - tools,
+					remaining: u.remainingTokens,
+				},
+				u.contextWindow,
+				barWidth,
+			) +
+			" " +
+			dim("sys") +
+			theme.fg("accent", "█") +
+			" " +
+			dim("tools") +
+			theme.fg("warning", "█") +
+			" " +
+			dim("convo") +
+			theme.fg("success", "█") +
+			" " +
+			dim("free") +
+			theme.fg("dim", "█");
+		lines.push(bar);
 	}
 
-	handleInput(data: string): void {
-		if (
-			matchesKey(data, Key.escape) ||
-			matchesKey(data, Key.ctrl("c")) ||
-			data.toLowerCase() === "q" ||
-			data === "\r"
-		) {
-			this.onDone();
-			return;
-		}
-	}
+	lines.push("");
 
-	invalidate(): void {
-		this.container.invalidate();
-		this.cachedWidth = undefined;
-	}
+	lines.push(muted("System: ") + text(data.system));
+	lines.push(muted("Tools: ") + text(data.tools));
 
-	render(width: number): readonly string[] {
-		if (this.cachedWidth !== width) this.rebuild(width);
-		return this.container.render(width);
-	}
+	lines.push(muted(`AGENTS (${data.agentFiles.length}): `) + text(data.agentFiles.length ? joinComma(data.agentFiles) : "(none)"));
+	lines.push("");
+	lines.push(muted(`Extensions (${data.extensions.length}): `) + text(data.extensions.length ? joinComma(data.extensions) : "(none)"));
+
+	const loaded = new Set(data.loadedSkills);
+	const skillsRendered = data.skills.length
+		? joinCommaStyled(
+				data.skills,
+				(name) => (loaded.has(name) ? theme.fg("success", name) : theme.fg("muted", name)),
+				theme.fg("muted", ", "),
+			)
+		: "(none)";
+	lines.push(muted(`Skills (${data.skills.length}): `) + skillsRendered);
+	lines.push("");
+	lines.push(
+		muted("Session: ") +
+			text(`${data.session.totalTokens.toLocaleString()} tokens`) +
+			muted(" · ") +
+			text(data.session.totalCost),
+	);
+
+	return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
 
 export default function contextExtension(pi: ExtensionAPI) {
@@ -417,92 +359,78 @@ export default function contextExtension(pi: ExtensionAPI) {
 			pi.appendEntry<SkillLoadedEntryData>(SKILL_LOADED_ENTRY, { name: skillName, path: abs });
 		}
 	});
+}
 
-	pi.registerCommand("context", {
-		description: "Show loaded context overview",
-		handler: async (_args, ctx: ExtensionCommandContext) => {
-			const commands = pi.getCommands();
-			const extensionCmds = commands.filter((c) => c.source === "extension");
-			const skillCmds = commands.filter((c) => c.source === "skill");
+export async function collectContext(pi: ExtensionAPI, ctx: ExtensionContext): Promise<ContextViewData> {
+	const commands = pi.getCommands();
+	const extensionCmds = commands.filter((c) => c.source === "extension");
+	const skillCmds = commands.filter((c) => c.source === "skill");
 
-			const extensionsByPath = new Map<string, string[]>();
-			for (const c of extensionCmds) {
-				const p = c.sourceInfo?.path ?? "<unknown>";
-				const arr = extensionsByPath.get(p) ?? [];
-				arr.push(c.name);
-				extensionsByPath.set(p, arr);
-			}
-			const extensionFiles = [...extensionsByPath.keys()]
-				.map((p) => (p === "<unknown>" ? p : path.basename(p)))
-				.sort((a, b) => a.localeCompare(b));
+	const extensionsByPath = new Map<string, string[]>();
+	for (const c of extensionCmds) {
+		const p = c.sourceInfo?.path ?? "<unknown>";
+		const arr = extensionsByPath.get(p) ?? [];
+		arr.push(c.name);
+		extensionsByPath.set(p, arr);
+	}
+	const extensionFiles = [...extensionsByPath.keys()]
+		.map((p) => (p === "<unknown>" ? p : path.basename(p)))
+		.sort((a, b) => a.localeCompare(b));
 
-			const skills = skillCmds
-				.map((c) => normalizeSkillName(c.name))
-				.sort((a, b) => a.localeCompare(b));
+	const skills = skillCmds
+		.map((c) => normalizeSkillName(c.name))
+		.sort((a, b) => a.localeCompare(b));
 
-			const agentFiles = await loadProjectContextFiles(ctx.cwd);
-			const agentFilePaths = agentFiles.map((f) => shortenPath(f.path, ctx.cwd));
-			const agentTokens = agentFiles.reduce((a, f) => a + f.tokens, 0);
+	const agentFiles = await loadProjectContextFiles(ctx.cwd);
+	const agentFilePaths = agentFiles.map((f) => shortenPath(f.path, ctx.cwd));
+	const agentTokens = agentFiles.reduce((a, f) => a + f.tokens, 0);
 
-			const systemPrompt = ctx.getSystemPrompt();
-			const systemPromptTokens = systemPrompt ? estimateTokens(systemPrompt) : 0;
+	const systemPrompt = ctx.getSystemPrompt();
+	const systemPromptTokens = systemPrompt ? estimateTokens(systemPrompt) : 0;
 
-			const usage = ctx.getContextUsage();
-			const window = usage?.tokens != null && usage.contextWindow > 0 ? {
-				effectiveTokens: usage.tokens,
-				contextWindow: usage.contextWindow,
-				percent: 100 * usage.tokens / usage.contextWindow,
-				remainingTokens: Math.max(0, usage.contextWindow - usage.tokens),
-			} : null;
-			const active = pi.getActiveTools();
-			const { tokens: toolsTokens, schemas } = estimateTools(active, pi.getAllTools());
-			const system = `~${systemPromptTokens.toLocaleString()} tok (AGENTS ~${agentTokens.toLocaleString()})`;
-			const tools = `~${toolsTokens.toLocaleString()} tok (${active.length} active, ${schemas} with schema, ${active.length - schemas} name/description only)`;
-			const totals = summarize(parseBranch(ctx.sessionManager.getBranch(), ctx.sessionManager.getSessionId()));
-			const session = {
-				totalTokens: totals.input + totals.output + totals.cacheRead + totals.cacheWrite,
-				totalCost: formatCost(totals),
-			};
+	const usage = ctx.getContextUsage();
+	const window = usage?.tokens != null && usage.contextWindow > 0 ? {
+		effectiveTokens: usage.tokens,
+		contextWindow: usage.contextWindow,
+		percent: 100 * usage.tokens / usage.contextWindow,
+		remainingTokens: Math.max(0, usage.contextWindow - usage.tokens),
+	} : null;
+	const active = pi.getActiveTools();
+	const { tokens: toolsTokens, schemas } = estimateTools(active, pi.getAllTools());
+	const system = `~${systemPromptTokens.toLocaleString()} tok (AGENTS ~${agentTokens.toLocaleString()})`;
+	const tools = `~${toolsTokens.toLocaleString()} tok (${active.length} active, ${schemas} with schema, ${active.length - schemas} name/description only)`;
+	const totals = summarize(parseBranch(ctx.sessionManager.getBranch(), ctx.sessionManager.getSessionId()));
+	const session = {
+		totalTokens: totals.input + totals.output + totals.cacheRead + totals.cacheWrite,
+		totalCost: formatCost(totals),
+	};
+	return {
+		usage: window,
+		system, tools, systemPromptTokens, toolsTokens,
+		agentFiles: agentFilePaths,
+		extensions: extensionFiles,
+		skills,
+		loadedSkills: ctx.hasUI ? [...getLoadedSkillsFromSession(ctx)] : [],
+		session,
+	};
+}
 
-			const makePlainText = () => {
-				const lines: string[] = [];
-				lines.push("Context");
-				if (window) {
-					const { effectiveTokens, contextWindow: ctxWindow, percent, remainingTokens } = window;
-					lines.push(
-						`Window: ~${effectiveTokens.toLocaleString()} / ${ctxWindow.toLocaleString()} (${percent.toFixed(1)}% used, ~${remainingTokens.toLocaleString()} left)`,
-					);
-				} else {
-					lines.push("Window: (unknown)");
-				}
-				lines.push(`System: ${system}`, `Tools: ${tools}`);
-				lines.push(`AGENTS: ${agentFilePaths.length ? joinComma(agentFilePaths) : "(none)"}`);
-				lines.push(`Extensions (${extensionFiles.length}): ${extensionFiles.length ? joinComma(extensionFiles) : "(none)"}`);
-				lines.push(`Skills (${skills.length}): ${skills.length ? joinComma(skills) : "(none)"}`);
-				lines.push(`Session: ${session.totalTokens.toLocaleString()} tokens · ${session.totalCost}`);
-				return lines.join("\n");
-			};
-
-			if (!ctx.hasUI) {
-				pi.sendMessage({ customType: "context", content: makePlainText(), display: true }, { triggerTurn: false });
-				return;
-			}
-
-			const loadedSkills = Array.from(getLoadedSkillsFromSession(ctx)).sort((a, b) => a.localeCompare(b));
-
-			const viewData: ContextViewData = {
-				usage: window,
-				system, tools, systemPromptTokens, toolsTokens,
-				agentFiles: agentFilePaths,
-				extensions: extensionFiles,
-				skills,
-				loadedSkills,
-				session,
-			};
-
-			await ctx.ui.custom<void>((tui, theme, _kb, done) => {
-				return new ContextView(tui, theme, viewData, done);
-			});
-		},
-	});
+export function contextText(data: ContextViewData): string {
+	const { usage: window, system, tools, agentFiles: agentFilePaths, extensions: extensionFiles, skills, session } = data;
+	const lines: string[] = [];
+	lines.push("Context");
+	if (window) {
+		const { effectiveTokens, contextWindow: ctxWindow, percent, remainingTokens } = window;
+		lines.push(
+			`Window: ~${effectiveTokens.toLocaleString()} / ${ctxWindow.toLocaleString()} (${percent.toFixed(1)}% used, ~${remainingTokens.toLocaleString()} left)`,
+		);
+	} else {
+		lines.push("Window: (unknown)");
+	}
+	lines.push(`System: ${system}`, `Tools: ${tools}`);
+	lines.push(`AGENTS: ${agentFilePaths.length ? joinComma(agentFilePaths) : "(none)"}`);
+	lines.push(`Extensions (${extensionFiles.length}): ${extensionFiles.length ? joinComma(extensionFiles) : "(none)"}`);
+	lines.push(`Skills (${skills.length}): ${skills.length ? joinComma(skills) : "(none)"}`);
+	lines.push(`Session: ${session.totalTokens.toLocaleString()} tokens · ${session.totalCost}`);
+	return lines.join("\n");
 }

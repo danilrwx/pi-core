@@ -13,7 +13,7 @@ carry notices. Keep this record, license files and regression tests when editing
 
 Local changes:
 
-- Shell authorization through the live pi-core permission extension (fail closed).
+- Background jobs and monitors check the effective shell command before spawning.
 - Private log/record modes; a shared 8 MiB hard log cap and continued output draining.
 - Quoted, explicitly untrusted model-facing event output.
 - Own filesystem watcher with atomic-save handling, flood limits and lifecycle cleanup.
@@ -48,7 +48,7 @@ lock.
 `vendor/tree-sitter-bash/tree-sitter-bash.wasm` and its LICENSE are copied from the
 official `tree-sitter-bash@0.25.1` npm tarball (git head
 `801326684a26ffc4e749bb016c50c6c30bdfa345`), MIT. No native build scripts were run.
-The `web-tree-sitter` runtime is pinned to 0.25.10 in package.json/package-lock.json.
+The `web-tree-sitter` runtime version is recorded in package-lock.json.
 
 - Source: https://registry.npmjs.org/tree-sitter-bash/-/tree-sitter-bash-0.25.1.tgz
 - Tarball SHA-512 (verified against npm metadata before extraction):

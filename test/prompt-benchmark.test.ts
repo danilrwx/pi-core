@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { promptCases, promptReport, benchmarkPrompts } from '../extensions/classifier/prompt-benchmark.ts';
-import { development } from '../extensions/classifier/task-cases.ts';
+import { promptCases, promptReport, benchmarkPrompts } from '../benchmarks/jev/prompt-benchmark.ts';
+import { development } from '../benchmarks/jev/task-cases.ts';
 import { routeQuestions } from '../flow/routing.ts';
 
 const answer = (choice:string) => ({type:'choice' as const, choice, confidence:0.9, probabilities:{[choice]:1}});

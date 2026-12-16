@@ -58,15 +58,7 @@ export function formatCacheReport(turns: Turn[]): string {
 
 export default function cacheGuard(pi: ExtensionAPI) {
   const sessions = new Map<string, Turn[]>();
-  let ctx: ExtensionContext | undefined;
-  const turns = () => {
-    const id = ctx?.sessionManager.getSessionId();
-    return id ? sessions.get(id) ?? (sessions.set(id, []), sessions.get(id)!) : [];
-  };
-  const touch = (context: ExtensionContext) => { ctx = context; };
-
   pi.on("turn_end", (event, context): any => {
-    touch(context);
     const message = event.message as any;
     const usage = message?.usage;
     if (message?.role !== "assistant" || !usage) return;
@@ -76,7 +68,10 @@ export default function cacheGuard(pi: ExtensionAPI) {
     const cacheWrite = Number(usage.cacheWrite ?? 0);
     const prompt = input + cacheRead + cacheWrite;
     if (prompt <= 0) return;
-    const history = turns();
+    const id = context.sessionManager.getSessionId();
+    if (!id) return;
+    const history = sessions.get(id) ?? [];
+    sessions.set(id, history);
     const previous = history.at(-1);
     const hit = cacheRead / prompt;
     const aborted = message.stopReason === "aborted";
@@ -92,27 +87,16 @@ export default function cacheGuard(pi: ExtensionAPI) {
   });
 
   pi.on("session_before_compact", (_event, context) => {
-    touch(context);
     context.ui.notify("Compacting context — prompt cache will reset.", "info");
   });
   pi.on("session_compact", (event, context) => {
-    touch(context);
     const entry = event.compactionEntry as any;
     context.ui.notify(`Compaction done (${formatTokens(entry?.tokensBefore ?? 0)} → ${formatTokens(entry?.estimatedTokensAfter ?? 0)} tokens) — prompt cache starts over.`, "warning");
   });
 
-  pi.registerCommand("cache", {
-    description: "Prompt-cache hit history for this session ( /cache clear )",
-    handler: async (args, context) => {
-      touch(context);
-      if (args.trim() === "clear") {
-        const id = context.sessionManager.getSessionId();
-        if (id) sessions.delete(id);
-        context.ui.notify("Cache history cleared.", "info");
-        return;
-      }
-      context.ui.notify(formatCacheReport(turns()), "info");
-    },
-  });
-  pi.on("session_shutdown", () => { ctx = undefined; sessions.clear(); });
+  pi.on("session_shutdown", () => { sessions.clear(); });
+  return {
+    report: (ctx: ExtensionContext) => formatCacheReport(sessions.get(ctx.sessionManager.getSessionId()) ?? []),
+    clear: (ctx: ExtensionContext) => sessions.delete(ctx.sessionManager.getSessionId()),
+  };
 }

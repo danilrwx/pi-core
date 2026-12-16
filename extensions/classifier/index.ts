@@ -18,18 +18,18 @@ export default function classifier(pi: ExtensionAPI) {
       if (action === 'benchmark') {
         const [suite, ...params] = rest;
         if (suite === 'tasks') {
-          const {taskReport} = await import('./task-benchmark.ts');
+          const {taskReport} = await import('../../benchmarks/jev/task-benchmark.ts');
           return ctx.ui.notify(taskReport(), 'info');
         }
         if (suite === 'prompts' || suite === 'battery' || suite === 'quantiles') {
-          const {benchmarkPrompts} = await import('./prompt-benchmark.ts');
+          const {benchmarkPrompts} = await import('../../benchmarks/jev/prompt-benchmark.ts');
           return benchmarkPrompts(ctx, params.join(' '), config.timeoutMs ?? 2500, suite);
         }
-        const {benchmark} = await import('./benchmark.ts');
+        const {benchmark} = await import('../../benchmarks/jev/benchmark.ts');
         return benchmark(ctx, rest.join(' '), config.timeoutMs ?? 2500);
       }
       if (action === 'compare' || action === 'validate') {
-        const {compare} = await import('./compare.ts');
+        const {compare} = await import('../../benchmarks/jev/compare.ts');
         return compare(ctx, rest.join(' ') || config.order.join(','), config.timeoutMs ?? 2500, action === 'validate');
       }
       if (action === 'feature') {

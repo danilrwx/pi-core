@@ -27,7 +27,7 @@ import * as path from "node:path";
 import { Type, type Static } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { getOrCreateManager, formatDiagnostic, filterDiagnosticsBySeverity, uriToPath, resolvePosition, type SeverityFilter } from "../lib/lsp-core.js";
+import { getOrCreateManager, formatDiagnostic, filterDiagnosticsBySeverity, uriToPath, resolvePosition, type SeverityFilter, type LSPManager, type FileDiagnosticsResult } from "../lib/lsp-core.js";
 
 const PREVIEW_LINES = 10;
 
@@ -64,26 +64,12 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(new Error("aborted"));
 
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      cleanup();
-      reject(new Error("aborted"));
-    };
-
-    const cleanup = () => {
-      signal.removeEventListener("abort", onAbort);
-    };
-
+    const onAbort = () => reject(new Error("aborted"));
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
     signal.addEventListener("abort", onAbort, { once: true });
-
     promise.then(
-      (value) => {
-        cleanup();
-        resolve(value);
-      },
-      (err) => {
-        cleanup();
-        reject(err);
-      },
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
     );
   });
 }
@@ -93,10 +79,7 @@ function isAbortedError(e: unknown): boolean {
 }
 
 function cancelledToolResult() {
-  return {
-    content: [{ type: "text" as const, text: "Cancelled" }],
-    details: { cancelled: true },
-  };
+  return toolResult("Cancelled", { cancelled: true });
 }
 
 type ExecuteArgs = {
@@ -220,6 +203,104 @@ function formatCodeActions(actions: any[]): string[] {
   });
 }
 
+function toolResult(text: string, details: unknown) {
+  return { content: [{ type: "text" as const, text }], details };
+}
+
+function formatWorkspaceDiagnostics({ items }: FileDiagnosticsResult, severity: SeverityFilter, cwd: string) {
+  const lines: string[] = [];
+  let errors = 0, warnings = 0, filesWithIssues = 0;
+  for (const item of items) {
+    const display = cwd && path.isAbsolute(item.file) ? path.relative(cwd, item.file) : item.file;
+    if (item.status !== "ok") {
+      lines.push(`${display}: ${item.error || item.status}`);
+      continue;
+    }
+    const filtered = filterDiagnosticsBySeverity(item.diagnostics, severity);
+    if (!filtered.length) continue;
+    filesWithIssues++;
+    lines.push(`${display}:`);
+    for (const diagnostic of filtered) {
+      if (diagnostic.severity === 1) errors++;
+      if (diagnostic.severity === 2) warnings++;
+      lines.push(`  ${formatDiagnostic(diagnostic)}`);
+    }
+  }
+  const summary = `Analyzed ${items.length} file(s): ${errors} error(s), ${warnings} warning(s) in ${filesWithIssues} file(s)`;
+  return `${summary}\n\n${lines.join("\n") || "No diagnostics."}`;
+}
+
+async function diagnostics(manager: LSPManager, params: LspParamsType, { ctx, signal }: ExecuteArgs) {
+  const { action, file, files } = params;
+  const severity = params.severity || "all";
+  const header = `action: ${action}\n` + (severity === "all" ? "" : `severity: ${severity}\n`);
+  if (action === "workspace-diagnostics") {
+    if (!files?.length) throw new Error('Action "workspace-diagnostics" requires a "files" array.');
+    const wait = Math.max(...files.map(diagnosticsWaitMsForFile));
+    const result = await abortable(manager.getDiagnosticsForFiles(files, wait), signal);
+    return toolResult(header + formatWorkspaceDiagnostics(result, severity, ctx.cwd), result);
+  }
+  if (!file) throw new Error(`Action "${action}" requires a file path.`);
+  const result = await abortable(manager.touchFileAndWait(file, diagnosticsWaitMsForFile(file)), signal);
+  const filtered = filterDiagnosticsBySeverity(result.diagnostics, severity);
+  let payload: string;
+  if (result.unsupported) payload = `Unsupported: ${result.error || "No LSP for this file."}`;
+  else if (!result.receivedResponse) payload = "Timeout: LSP server did not respond. Try again.";
+  else payload = filtered.map(formatDiagnostic).join("\n") || "No diagnostics.";
+  return toolResult(header + payload, { ...result, diagnostics: filtered });
+}
+
+async function queryServer(manager: LSPManager, params: LspParamsType, args: ExecuteArgs) {
+  const { action, file, query, newName, endLine, endColumn } = params;
+  const { ctx, signal } = args;
+  if (action === "diagnostics" || action === "workspace-diagnostics") return diagnostics(manager, params, args);
+  if (!file) throw new Error(`Action "${action}" requires a file path.`);
+
+  let header = `action: ${action}\n` + (query ? `query: ${query}\n` : "");
+  if (action === "symbols") {
+    const symbols = await abortable(manager.getDocumentSymbols(file), signal);
+    const matches = collectSymbols(symbols, 0, [], query);
+    const empty = query ? `No symbols matching "${query}".` : "No symbols found.";
+    return toolResult(header + (matches.join("\n") || empty), symbols);
+  }
+
+  const { line, column } = params;
+  const fromQuery = line === undefined || column === undefined;
+  const position = fromQuery ? query && await abortable(resolvePosition(manager, file, query), signal) : { line, column };
+  if (!position) throw new Error(`Action "${action}" requires line/column or a query matching a symbol.`);
+  if (fromQuery && position.line && position.column) header += `resolvedPosition: ${position.line}:${position.column}\n`;
+  const at = [file, position.line, position.column] as const;
+  switch (action) {
+    case "definition":
+    case "references": {
+      const request = action === "definition" ? manager.getDefinition(...at) : manager.getReferences(...at);
+      const locations = await abortable(request, signal);
+      const lines = locations.map(loc => formatLocation(loc, ctx.cwd));
+      if (!lines.length && action === "definition" && fromQuery) lines.push(at.join(":"));
+      const empty = action === "definition" ? "No definitions found." : "No references found.";
+      return toolResult(header + (lines.join("\n") || empty), locations);
+    }
+    case "hover": {
+      const hover = await abortable(manager.getHover(...at), signal);
+      return toolResult(header + (formatHover(hover?.contents) || "No hover information."), hover ?? null);
+    }
+    case "signature": {
+      const help = await abortable(manager.getSignatureHelp(...at), signal);
+      return toolResult(header + formatSignature(help), help ?? null);
+    }
+    case "rename": {
+      if (!newName) throw new Error('Action "rename" requires a "newName" parameter.');
+      const edit = await abortable(manager.rename(...at, newName), signal);
+      const payload = edit ? `newName: ${newName}\n\n${formatWorkspaceEdit(edit, ctx.cwd)}` : "No rename available at this position.";
+      return toolResult(header + payload, edit ?? null);
+    }
+    case "codeAction": {
+      const actions = await abortable(manager.getCodeActions(...at, endLine, endColumn), signal);
+      return toolResult(header + (formatCodeActions(actions).join("\n") || "No code actions available."), actions);
+    }
+  }
+}
+
 export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "lsp",
@@ -231,110 +312,14 @@ Use bash to find files: find src -name "*.ts" -type f`,
     parameters: LspParams,
 
     async execute(_toolCallId, params, onUpdateArg, ctxArg, signalArg) {
-      const { signal, onUpdate, ctx } = normalizeExecuteArgs(onUpdateArg, ctxArg, signalArg);
-      if (signal?.aborted) return cancelledToolResult();
-      if (onUpdate) {
-        onUpdate({ content: [{ type: "text", text: "Working..." }], details: { status: "working" } });
-      }
-
-      const manager = getOrCreateManager(ctx.cwd);
-      const { action, file, files, line, column, endLine, endColumn, query, newName, severity } = params as LspParamsType;
-      const sevFilter: SeverityFilter = severity || "all";
-      const needsFile = action !== "workspace-diagnostics";
-      const needsPos = ["definition", "references", "hover", "signature", "rename", "codeAction"].includes(action);
-
+      const args = normalizeExecuteArgs(onUpdateArg, ctxArg, signalArg);
+      if (args.signal?.aborted) return cancelledToolResult();
+      args.onUpdate?.({ content: [{ type: "text", text: "Working..." }], details: { status: "working" } });
+      const manager = getOrCreateManager(args.ctx.cwd);
       try {
-        if (needsFile && !file) throw new Error(`Action "${action}" requires a file path.`);
-
-        let rLine = line, rCol = column, fromQuery = false;
-        if (needsPos && (rLine === undefined || rCol === undefined) && query && file) {
-          const resolved = await abortable(resolvePosition(manager, file, query), signal);
-          if (resolved) { rLine = resolved.line; rCol = resolved.column; fromQuery = true; }
-        }
-        if (needsPos && (rLine === undefined || rCol === undefined)) {
-          throw new Error(`Action "${action}" requires line/column or a query matching a symbol.`);
-        }
-
-        const qLine = query ? `query: ${query}\n` : "";
-        const sevLine = sevFilter !== "all" ? `severity: ${sevFilter}\n` : "";
-        const posLine = fromQuery && rLine && rCol ? `resolvedPosition: ${rLine}:${rCol}\n` : "";
-
-        switch (action) {
-          case "definition": {
-            const results = await abortable(manager.getDefinition(file!, rLine!, rCol!), signal);
-            const locs = results.map(l => formatLocation(l, ctx?.cwd));
-            const payload = locs.length ? locs.join("\n") : fromQuery ? `${file}:${rLine}:${rCol}` : "No definitions found.";
-            return { content: [{ type: "text", text: `action: definition\n${qLine}${posLine}${payload}` }], details: results };
-          }
-          case "references": {
-            const results = await abortable(manager.getReferences(file!, rLine!, rCol!), signal);
-            const locs = results.map(l => formatLocation(l, ctx?.cwd));
-            return { content: [{ type: "text", text: `action: references\n${qLine}${posLine}${locs.length ? locs.join("\n") : "No references found."}` }], details: results };
-          }
-          case "hover": {
-            const result = await abortable(manager.getHover(file!, rLine!, rCol!), signal);
-            const payload = result ? formatHover(result.contents) || "No hover information." : "No hover information.";
-            return { content: [{ type: "text", text: `action: hover\n${qLine}${posLine}${payload}` }], details: result ?? null };
-          }
-          case "symbols": {
-            const symbols = await abortable(manager.getDocumentSymbols(file!), signal);
-            const lines = collectSymbols(symbols, 0, [], query);
-            const payload = lines.length ? lines.join("\n") : query ? `No symbols matching "${query}".` : "No symbols found.";
-            return { content: [{ type: "text", text: `action: symbols\n${qLine}${payload}` }], details: symbols };
-          }
-          case "diagnostics": {
-            const result = await abortable(manager.touchFileAndWait(file!, diagnosticsWaitMsForFile(file!)), signal);
-            const filtered = filterDiagnosticsBySeverity(result.diagnostics, sevFilter);
-            const payload = (result as any).unsupported
-              ? `Unsupported: ${(result as any).error || "No LSP for this file."}`
-              : !result.receivedResponse
-                ? "Timeout: LSP server did not respond. Try again."
-                : filtered.length ? filtered.map(formatDiagnostic).join("\n") : "No diagnostics.";
-            return { content: [{ type: "text", text: `action: diagnostics\n${sevLine}${payload}` }], details: { ...result, diagnostics: filtered } };
-          }
-          case "workspace-diagnostics": {
-            if (!files?.length) throw new Error('Action "workspace-diagnostics" requires a "files" array.');
-            const waitMs = Math.max(...files.map(diagnosticsWaitMsForFile));
-            const result = await abortable(manager.getDiagnosticsForFiles(files, waitMs), signal);
-            const out: string[] = [];
-            let errors = 0, warnings = 0, filesWithIssues = 0;
-
-            for (const item of result.items) {
-              const display = ctx?.cwd && path.isAbsolute(item.file) ? path.relative(ctx.cwd, item.file) : item.file;
-              if (item.status !== 'ok') { out.push(`${display}: ${item.error || item.status}`); continue; }
-              const filtered = filterDiagnosticsBySeverity(item.diagnostics, sevFilter);
-              if (filtered.length) {
-                filesWithIssues++;
-                out.push(`${display}:`);
-                for (const d of filtered) {
-                  if (d.severity === 1) errors++; else if (d.severity === 2) warnings++;
-                  out.push(`  ${formatDiagnostic(d)}`);
-                }
-              }
-            }
-
-            const summary = `Analyzed ${result.items.length} file(s): ${errors} error(s), ${warnings} warning(s) in ${filesWithIssues} file(s)`;
-            return { content: [{ type: "text", text: `action: workspace-diagnostics\n${sevLine}${summary}\n\n${out.length ? out.join("\n") : "No diagnostics."}` }], details: result };
-          }
-          case "signature": {
-            const result = await abortable(manager.getSignatureHelp(file!, rLine!, rCol!), signal);
-            return { content: [{ type: "text", text: `action: signature\n${qLine}${posLine}${formatSignature(result)}` }], details: result ?? null };
-          }
-          case "rename": {
-            if (!newName) throw new Error('Action "rename" requires a "newName" parameter.');
-            const result = await abortable(manager.rename(file!, rLine!, rCol!, newName), signal);
-            if (!result) return { content: [{ type: "text", text: `action: rename\n${qLine}${posLine}No rename available at this position.` }], details: null };
-            const edits = formatWorkspaceEdit(result, ctx?.cwd);
-            return { content: [{ type: "text", text: `action: rename\n${qLine}${posLine}newName: ${newName}\n\n${edits}` }], details: result };
-          }
-          case "codeAction": {
-            const result = await abortable(manager.getCodeActions(file!, rLine!, rCol!, endLine, endColumn), signal);
-            const actions = formatCodeActions(result);
-            return { content: [{ type: "text", text: `action: codeAction\n${qLine}${posLine}${actions.length ? actions.join("\n") : "No code actions available."}` }], details: result };
-          }
-        }
+        return await queryServer(manager, params, args);
       } catch (e) {
-        if (signal?.aborted || isAbortedError(e)) return cancelledToolResult();
+        if (args.signal?.aborted || isAbortedError(e)) return cancelledToolResult();
         throw e;
       }
     },

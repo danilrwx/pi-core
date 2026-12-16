@@ -3,7 +3,7 @@ import type { ClassifierContext, ClassifierResult } from '@earendil-works/pi-ai'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { routeQuestions } from '../../flow/routing.ts';
 import { levels } from '../../flow/task-profile.ts';
-import { classifiers, probeClassifier } from '../lib/classifier.ts';
+import { classifiers, probeClassifier } from '../../extensions/lib/classifier.ts';
 import { validation } from './task-cases.ts';
 import { intent } from './task-benchmark.ts';
 import { blockerCases, blockerQuestions } from './blocker-cases.ts';
