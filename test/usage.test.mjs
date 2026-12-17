@@ -308,3 +308,51 @@ test("headless Agents shortcut reads the branch only", async () => {
   assert.match(message.content, /Agents · current branch/);
   assert.doesNotMatch(message.content, /since midnight|this process only/);
 });
+
+
+test('agent identity spans dispatches, reuse is counted by run and cached share by prompt tokens', async()=>{
+  const {agentSpending} = await jiti.import('../extensions/usage/agents.ts');
+  const model = priced('child',1);
+  function record(id,reused,input,cacheRead,cacheWrite) {
+    const usage = {input,cacheRead,cacheWrite,output:12,cost:{}};
+    return {type:'usage',...agentRecord({id,agent:'child-7',reused,role:'reviewer',plan:'delegate',seconds:1,failed:false,subscription:false},model,model,usage)};
+  }
+  const calls = agentCalls([record('one',false,80,0,20),record('two',true,20,180,0),record('two',true,0,20,0)]);
+  const totals = agentTotals(calls);
+  assert.equal(totals.agents,2);
+  assert.equal(totals.children,1);
+  assert.equal(totals.reused,1);
+  assert.equal(totals.calls,3);
+  assert.equal(totals.cacheRatio,200/320);
+  assert.match(agentSpending(calls),/62\.5% cached/);
+  const panel = renderAgents(calls,150).join('\n');
+  assert.match(panel,/1 agent · 3 calls .*1\/2 runs reused · 62\.5% cached/);
+  assert.match(panel,/New children: 1 · 1 run · 0\.0% cached/);
+  assert.match(panel,/Reused children: 1 · 1 run · 90\.9% cached/);
+  assert.match(panel,/Child: child-7 · new/);
+  assert.match(panel,/Child: child-7 · reused/);
+  assert.match(panel,/90\.9% cached/);
+});
+
+test('legacy, incomplete and unsafe agent metadata never turn into zero usage or fresh children',()=>{
+  const model = priced('child',1);
+  const e = agentEntry(model,model);
+  const child = {...e,note:JSON.stringify({...JSON.parse(e.note),id:'child',agent:'runner',reused:false})};
+  const calls = agentCalls([e,child]);
+  assert.equal(agentTotals(calls).children,null);
+  assert.equal(agentTotals(calls).reused,null);
+  assert.match(agentSummary(calls),/reuse unknown/);
+  for(const cacheRead of [null,undefined,NaN,-1]) {
+    const rows = agentCalls([{...e,usage:{...e.usage,cacheRead}}]);
+    const totals = agentTotals(rows);
+    assert.equal(totals.tokens,null);
+    assert.equal(totals.cacheRatio,null);
+    assert.match(renderAgents(rows,160).join('\n'),/unknown tokens · cached share unknown/);
+  }
+  const noPrompt = agentCalls([{...e,usage:{...e.usage,input:0,cacheRead:0,cacheWrite:0}}]);
+  assert.equal(agentTotals(noPrompt).cacheRatio,null);
+  const unsafe = {...e,note:JSON.stringify({...JSON.parse(e.note),agent:'unsafe\x1b[2J',reused:'false'})};
+  const safe = agentCalls([unsafe]);
+  assert.equal(safe.length,1);
+  assert.doesNotMatch(renderAgents(safe,120).join('\n'),/unsafe|Child:|runs reused/);
+});

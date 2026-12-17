@@ -233,7 +233,7 @@
       "files": [
         {
           "path": "extensions/golangci-lint/index.ts",
-          "sha256": "b3f1b393aaae393c47b9435f795878e5e568ede2f795c5247e843d3feb4e94bb",
+          "sha256": "3199838af50bb10ee04cebb691e228a700213d156854715994637152c28fd4d7",
           "modified": true
         },
         {

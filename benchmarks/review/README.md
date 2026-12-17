@@ -1,6 +1,6 @@
 # Compare saved Pi reviews
 
-This Node 22 tool reads files and writes JSON to stdout. It does **not** start Pi, invoke a model, access a remote MR or run a patch. There are no recorded model results in this directory. `fixtures/` contains three synthetic diffs, including a clean control. `truth.json` is for the grader only. The tests use artificial accounting inputs to exercise the scorer, not to measure review quality.
+This Node 22 tool reads files and writes JSON to stdout. It does **not** start Pi, invoke a model, access a remote MR or run a patch. There are no recorded model results in this directory. `truth.json` covers three small synthetic diffs, including a clean control. A separate suite covers larger multi-file changes. All ground truth is for the grader only. The tests use artificial accounting inputs to exercise the scorer, not to measure review quality.
 
 From the repository root:
 
@@ -10,6 +10,19 @@ node benchmarks/review/compare.mjs compare benchmarks/review/truth.json "$RUNS"/
 ```
 
 `RUNS` should contain only adjudicated reports, one per `(fixture, variant)`. Save comparison output elsewhere. You can compare any number of named variants; use a different directory per repetition. Keep a log of failed or interrupted attempts rather than rerunning only poor results.
+
+## Separate harder suite
+
+For the multi-file suite, use `bookings`, `ledger` and `timetable` (clean control) instead of `cart`, `feed` and `bounds` in the collection and pilot instructions below. Give reviewers only the corresponding `.patch`. Keep one repetition's graded reports in a separate `HARD_RUNS` directory, without the small-suite reports.
+
+From the repository root, combine the three ground-truth arrays with `jq -s add` and score them separately. Keep the combined truth outside the reports directory; leave `truth.json` unchanged.
+
+```sh
+bench=benchmarks/review
+hard_truth=$(mktemp)
+jq -s add "$bench/fixtures/bookings.json" "$bench/fixtures/ledger.json" "$bench/fixtures/timetable.json" > "$hard_truth" &&
+  node "$bench/compare.mjs" compare "$hard_truth" "${HARD_RUNS:?Set HARD_RUNS to the graded reports directory}"/*.json
+```
 
 ## Collect comparable reviews with Pi
 
@@ -47,6 +60,28 @@ This is a **separate, optional live step**. Only proceed with approval for all d
 
 For other MRs, prepare a truth array with stable fixture IDs, exact changed paths and distinct issue IDs as in `truth.json`. Freeze both revisions and the issue criteria before collection. If comparing actual committed revisions, supply both sides with the same base and head. A delegated review can use `source:{base,head}` with full local hashes instead of a command attachment. Never give the child a different working tree as extra evidence.
 
+## Repeatable fresh vs reuse pilot
+
+Use the same export and compare commands, substituting the exact uppercase variant letters below. Freeze one strong parent, a cheaper child choice, the default routing preset, patch hashes, Pi revision, limits, and the two briefs before collecting. Keep the final JSON request above unchanged. Use a disposable trusted Git worktree containing only the fixture as `review.patch` for local native reviews. Give reviewers `access:{}` and role `reviewer`, never external grants. Do not mix isolated and native modes within the pilot.
+
+| Variant | Instruction prefix before the shared review request |
+|---|---|
+| A | Work alone with the strong parent. Do not delegate. |
+| B | Dispatch exactly one reviewer using the same model as the parent. Verify its findings. |
+| C | As B, but route the one reviewer to the cheaper choice. |
+| D | Use current default routing and ordinary instructions. Dispatch a fresh reviewer for defect discovery, then a fresh reviewer for verification. |
+| E | Keep D's routing and two fresh dispatches. Use the structured briefs below. |
+| F | As E, but pass the first reviewer's returned `agent` ID in the second task. Keep role, model, worktree and access unchanged. |
+
+For D–F make two successive `delegate` calls within the **same single user prompt**, not a second chat turn. Omit `agent` for every fresh dispatch. Give pass two the same form of handoff in each condition: first-pass candidate locations and claims. Do not share sessions across trials. Use these briefs for E/F:
+
+1. Inspect `review.patch` for introduced failures, including boundary values. Return candidate file, new line, triggering input and observed effect. List unexamined files.
+2. Check each candidate against the exact patch; try to disprove it. Examine uncovered files. Return only supported claims and the remaining coverage gaps. Do not rerun completed checks without new evidence.
+
+Run `cart`, `feed`, `bounds` in that order. Rotate `ABCDEF` left one position per MR, continuing across two repetitions (36 trials, one report directory per repetition). Record actual routing, limits, cache conditions and departures privately. Grade blind as below. Keep failed attempts and routing mismatches in the log; do not silently substitute reruns. Check that E shows two distinct agents and no reuse, F one distinct agent and one reused dispatch. If evidence is missing or inconsistent, describe the comparison as intended routing only. A cache hit is not proof of reuse.
+
+`reuseVsFresh` compares E and F on their own common fixtures even if A–D are incomplete. `reuseMinusFresh` is F minus E; negative spend or time means lower use. Check success, missed defects, false positives and coverage before interpreting savings. Report both repetitions separately, including missing pairs. The scorer does not estimate unlogged costs of interrupted sessions.
+
 ## Grade and compare
 
 Blind the grader to variant and usage. Match each distinct final claim by failure mechanism and effect to a specific defect, not merely a line number. Add `match` to each exported finding: a fixture-local issue ID for a substantiated hit, or JSON `null` for a false positive. If an allegedly new defect is real, adjudicate and revise the truth for **every** variant before scoring. A missing `match` is rejected. No model assigns its own labels.
@@ -64,6 +99,10 @@ node "$bench/compare.mjs" compare "$bench/truth.json" "$study/runs"/*.json > "$s
 ```
 
 Use `paired` for comparisons: it restricts all variants to the same `common` MR IDs. `available` includes all supplied runs for that variant. A variant with no reports cannot be inferred. Check `missing`, `runCoverage` and `perFixture` before interpreting averages. Empty intersections and undefined ratios are `null`. Recall is distinct hits divided by known defects; precision is hits divided by hits plus false positives. Repeat matches are reported separately. Clean MRs still contribute false positives. `fileCoverage` is the fraction of changed files reported as examined, not proof of inspection. Counts and resource measurements are summed across the selected MRs; ratios use pooled counts.
+
+A successful review covers every changed file, finds every known issue, and has no false positives. Duplicate hits do not add credit or disqualify it. This includes a fully reviewed clean control with no findings. `billedUsdPerSuccess` and `estimatedUsdPerSuccess` divide **all** graded review spend in the group (including unsuccessful reviews) by `successes`. Missing spend or no successes gives `null`.
+
+Optional `input`, `output`, `cacheRead` and `cacheWrite` are token counts per side. `cacheRatio` is pooled cache reads divided by input plus cache reads and writes, not by output-inclusive tokens. `child.agents` still counts dispatch stages with usage records. `child.distinctAgents` counts unique child IDs within each run; `child.reused` counts dispatches explicitly marked reused. The exporter uses native agent results or, if absent, usage notes grouped by stage. It never exports agent IDs. `child.repeatedReads`, `repeatedCommands`, `repeatedErrors` and `stalled` sum native activity counters and final stall flags across dispatches. They measure within-dispatch repeats only, not redundant work across agents. A repeated error can also count as a repeated read or command. Absent activity is unknown, not zero.
 
 The exporter counts parent assistant turns and child `pi-core:agent:v1` usage entries, including recorded failed work. Tokens use `totalTokens` or the sum of input, output, cache read and cache write, without adding reasoning twice. Parent time sums `durationMs`; child time sums `note.seconds` **once per stage ID**, not once per turn. Wall time spans the saved user entry to the final assistant entry. Parallel stages overlap; do not add their durations to wall time. Other auxiliary calls and unrecorded work are outside these totals.
 

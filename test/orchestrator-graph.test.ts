@@ -257,6 +257,7 @@ test('one delegate handoff uses the next custom threshold, preserves inputs and 
   assert.deepEqual(calls.map(s=>s.taskId),['start','review','review','end']);
   assert.deepEqual(calls.map(s=>s.toolTurns),[3,11,11,3]);
   assert.ok(calls.every(s=>s.prompt.includes(guidance) && s.prompt.includes('at most '+s.toolTurns+' tool turns')));
+  assert.match(calls[1].prompt,/Start with the supplied evidence/);
   assert.equal(calls[1].provider_model,'small');
   assert.equal(calls[2].escalatedFrom,'first/small');
   assert.equal(calls[2].difficulty,1.75);
@@ -349,4 +350,134 @@ test('only isolated graphs may run four or five agents concurrently',async()=>{
     await assert.rejects(runTasks(tasks,async()=>{},signal(),limit),/concurrency/);
   }
   for(const limit of [0,1.5,6,NaN]) await assert.rejects(runTasks(tasks,async()=>{},signal(),limit,policy),/concurrency/);
+});
+
+test('briefs stay task-local and do not inflate routing for simple goals',async()=>{
+  const tasks=[{...task('file'),goal:'Where is the parser?'},{...task('risk'),goal:'Review migration risks'}];
+  const briefs=new Map([['file',{acceptance:'cite the definition',evidence:'migration report'}]]);
+  const calls=new Map<string,string>();
+  await runTeam({tasks,seconds:60},{...team,briefs,ladder},signal(),async spec=>{
+    calls.set(spec.taskId!,spec.prompt);
+    return answer({status:'done',summary:'ok'});
+  },()=>{});
+  assert.match(calls.get('file')!,/cite the definition/);
+  assert.match(calls.get('file')!,/Start with the supplied evidence/);
+  assert.doesNotMatch(calls.get('file')!,/Check prior results/);
+  assert.match(calls.get('risk')!,/Check prior results/);
+  assert.match(calls.get('risk')!,/Choose your method independently/);
+  assert.doesNotMatch(calls.get('risk')!,/cite the definition/);
+});
+
+test('native evidence reaches findings and direct dependencies only; blocked evidence stays on the issue', async () => {
+  const evidence = { revision:'a'.repeat(40), changes:['src/index.ts'], checks:['node --test test/index.ts: exit 0'],
+    artifacts:['report.txt'], failedApproaches:['stale fixture'], remaining:['review'], risks:['portability'] };
+  const tasks:Task[] = [{...task('start'),role:'worker'},{...task('middle',['start']),role:'tester'},task('end',['middle']),{...task('blocked'),role:'worker'}];
+  const prompts = new Map<string,string>();
+  const result = await runTeam({tasks,seconds:60},{...team,nativeAccess:new Map()},signal(),async spec => {
+    prompts.set(spec.taskId!, spec.prompt);
+    if (spec.taskId === 'blocked') return answer({status:'needs_decision',summary:'partial',required:'access',evidence});
+    return answer({status:'done',summary:'finished',evidence:spec.taskId === 'start' ? evidence : undefined});
+  },()=>{});
+  assert.deepEqual(result.findings,[{id:'start',summary:'finished',evidence},{id:'middle',summary:'finished'},{id:'end',summary:'finished'}]);
+  assert.deepEqual(result.issues,[{id:'blocked',status:'needs_decision',reason:'partial',required:'access',evidence}]);
+  const payload = (id:string) => JSON.parse(prompts.get(id)!.split('\n').at(-1)!);
+  assert.deepEqual(payload('middle').findings,{start:'finished'});
+  assert.deepEqual(payload('middle').evidence,{start:evidence});
+  for (const id of ['start','end','blocked']) assert.equal(payload(id).evidence,undefined);
+  assert.match(prompts.get('start')!,/Edits are live/);
+  assert.match(prompts.get('middle')!,/Run required checks/);
+  assert.match(prompts.get('middle')!,/Check the candidate revision independently/);
+  assert.match(prompts.get('middle')!,/Optional evidence:.*failedApproaches/);
+  assert.match(prompts.get('end')!,/Read only\. Never run commands or edit files/);
+  assert.match(prompts.get('end')!,/Omit evidence/);
+});
+
+test('native reports release dependencies with only independently valid evidence', async () => {
+  const tasks:Task[] = [{...task('first'),role:'worker'},task('next',['first'])];
+  const large = Array(8).fill('я'.repeat(512));
+  for (const evidence of [null, [], {}, {extra:['data']}, {revision:'HEAD'}, {changes:'file'}, {checks:[false]},
+    {checks:[' ']}, {changes:['a\nb']}, {remaining:['x'.repeat(513)]}, {artifacts:Array(9).fill('a')}, {risks:large}]) {
+    const result = await runTeam({tasks,seconds:60},{...team,nativeAccess:new Map()},signal(),
+      async spec => answer({status:'done',summary:'ok',evidence:spec.taskId==='first'?evidence:undefined}),()=>{});
+    assert.deepEqual(result.findings,[{id:'first',summary:'ok',evidenceOmitted:true},{id:'next',summary:'ok'}]);
+    assert.deepEqual(result.formats?.get('first'),{format:'json',evidenceOmitted:true});
+  }
+  const kept={changes:['src/app.ts'],remaining:['review']};
+  const report=JSON.stringify({status:'done',summary:'saved',evidence:{...kept,checks:large,revision:'HEAD',unknown:true}});
+  for(const fence of ['```JSON\r\n','```\n']) {
+    let forwarded:unknown;
+    const result=await runTeam({tasks,seconds:60},{...team,nativeAccess:new Map()},signal(),async spec=>{
+      if(spec.taskId==='first') return {...answer(null),reply:fence+report+'\r\n```'};
+      forwarded=JSON.parse(spec.prompt.split("\n").at(-1)!).evidence;
+      return answer({status:'done',summary:'checked'});
+    },()=>{});
+    assert.deepEqual(result.formats?.get('first'),{format:'fenced',evidenceOmitted:true});
+    assert.deepEqual(result.findings,[{id:'first',summary:'saved',evidence:kept,evidenceOmitted:true},{id:'next',summary:'checked'}]);
+    assert.deepEqual(forwarded,{first:kept});
+  }
+});
+
+test('unverified native prose and oversized summaries block descendants without replay',async()=>{
+  const tasks=[task('a'),task('b',['a']),task('c',['b'])];
+  const done=JSON.stringify({status:'done',summary:'claimed'});
+  for(const reply of ['finished\n\u001b[31m'+done,'```json\n'+done+'\n```\nmore',JSON.stringify({status:'done',summary:'x'.repeat(4001)}),
+    JSON.stringify({status:'unknown',summary:'claimed'}),JSON.stringify({status:'done',summary:' '})]) {
+    const calls:string[]=[];
+    const result=await runTeam({tasks,seconds:60},{...team,nativeAccess:new Map()},signal(),async spec=>{
+      calls.push(spec.taskId!);
+      return {...answer(null),reply};
+    },()=>{});
+    assert.deepEqual(calls,['a']);
+    assert.deepEqual(result.formats?.get('a'),{format:'unverified'});
+    assert.deepEqual(result.findings,[]);
+    assert.deepEqual(result.issues?.map(i=>i.status),['blocked','skipped','skipped']);
+    const reason=result.issues![0].reason;
+    assert.match(reason,/Unverified report.*clarify without repeating work/);
+    assert.doesNotMatch(reason,/[\p{Cc}\p{Cf}]/u);
+    if(reply.length>4000) assert.ok(reason.endsWith(' '+'x'.repeat(3500)));
+  }
+});
+
+test('snapshot replies require bare JSON and ignore native evidence',async()=>{
+  const done=JSON.stringify({status:'done',summary:'ok'});
+  for(const reply of ['```json\n'+done+'\n```','result: '+done]) {
+    const result=await runTeam({tasks:[task('first'),task('next',['first'])],seconds:60},team,signal(),
+      async()=>({...answer(null),reply}),()=>{});
+    assert.equal(result.formats?.size,0);
+    assert.deepEqual(result.issues?.map(i=>i.status),['failed','skipped']);
+    assert.equal(result.issues?.[0].reason,'Invalid agent response');
+  }
+  const snapshot = await runTeam({tasks:[task('snapshot')],seconds:60},team,signal(),
+    async () => answer({status:'done',summary:'ok',evidence:{checks:['unverified']}}),()=>{});
+  assert.deepEqual(snapshot.findings,[{id:'snapshot',summary:'ok'}]);
+});
+
+test('pins apply per task including zero, use the matching tier and suppress automatic escalation', async () => {
+  const tasks = [{...task('low'),goal:'Review migration risks'},task('mid'),task('high')];
+  const pinned = new Map([['low',0],['mid',1.75],['high',3]]);
+  const calls = new Map<string,unknown[]>();
+  const result = await runTeam({tasks,seconds:60},{...team,ladder,pinned,nativeAccess:new Map()},signal(),async spec=>{
+    calls.set(spec.taskId!,[spec.difficulty,spec.tier,spec.provider_model ?? spec.subscription_model]);
+    return answer(insufficient);
+  },()=>{});
+  assert.deepEqual(calls.get('low'),[0,'weak','small']);
+  assert.deepEqual(calls.get('mid'),[1.75,'medium','large']);
+  assert.deepEqual(calls.get('high'),[3,'strong','full']);
+  assert.equal(result.children.length,3);
+  assert.deepEqual(result.issues?.map(issue=>issue.status),['blocked','blocked','blocked']);
+});
+
+test('runTeam serializes tasks for the same root while allowing other roots to run', async () => {
+  const tasks = [task('first'),task('second'),task('other')];
+  const rootKey = (t:Task) => t.id === 'other' ? 'b' : 'a';
+  const order:string[] = [];
+  const result = await runTeam({tasks,seconds:60},{...team,rootKey,nativeAccess:new Map()},signal(),async spec=>{
+    order.push(spec.taskId!);
+    await new Promise(resolve => setImmediate(resolve));
+    order.push('done:'+spec.taskId);
+    return answer({status:'done',summary:'ok'});
+  },()=>{});
+  assert.equal(result.findings?.length,3);
+  assert.ok(order.indexOf('other') < order.indexOf('done:first'));
+  assert.ok(order.indexOf('second') > order.indexOf('done:first'));
 });

@@ -257,20 +257,15 @@ export default function (pi: ExtensionAPI) {
     // findings and must not be rewritten behind the user's back.
     const dirs = [...new Set([...files].map((file) => "./" + path.relative(moduleRoot, path.dirname(file))))].sort();
     if (dirs.length === 0) return { success: true, output: "No findings", workingDir: moduleRoot };
-    try {
-      const result = child_process.execFileSync(
-        "golangci-lint",
-        ["run", "--fix=false", "--timeout", "5m", ...dirs],
-        { cwd: moduleRoot, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024 },
-      );
-
-      return { success: true, output: result || "No findings", workingDir: moduleRoot };
-    } catch (error: any) {
-      // A non-zero exit means lint findings or a tool error; surface it as
-      // failure instead of pretending the run succeeded.
-      const output = [error.stdout, error.stderr].filter(Boolean).join("\n").trim();
-      return { success: false, output: output || (error.message as string) || "Unknown error", workingDir: moduleRoot };
-    }
+    // execFileSync mirrors stderr to the terminal by default, corrupting Pi's editor.
+    const result = child_process.spawnSync(
+      "golangci-lint",
+      ["run", "--fix=false", "--timeout", "5m", ...dirs],
+      { cwd: moduleRoot, encoding: "utf-8", stdio: "pipe", maxBuffer: 10 * 1024 * 1024 },
+    );
+    const success = !result.error && result.status === 0;
+    const output = [result.stdout, result.stderr, result.error?.message].filter(Boolean).join("\n").trim();
+    return { success, output: output || (success ? "No findings" : `Lint failed: ${result.signal ?? result.status}`), workingDir: moduleRoot };
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -362,50 +357,24 @@ export default function (pi: ExtensionAPI) {
       }
 
       const outputs: string[] = [];
-      const silentOutputs: string[] = [];
-
+      let failed = false;
       for (const [moduleRoot, files] of modules) {
         const result = runGolangciLint(moduleRoot, files);
+        failed ||= !result.success;
         const relModule = path.relative(ctx.cwd, moduleRoot) || ".";
-
-        if (!result.success) {
-          outputs.push(`Module: ${relModule}\n${result.output}`);
-          continue;
-        }
-
-        if (result.output !== "No findings") {
-          outputs.push(`Module: ${relModule}\n${result.output}`);
-          continue;
-        }
-
-        silentOutputs.push(`Module: ${relModule}\ngolangci-lint completed with no output`);
+        outputs.push(`Module: ${relModule}\n${result.output}`);
       }
-
       if (missingGoModCount > 0) {
         outputs.push(`golangci-lint skipped: no go.mod found for ${missingGoModCount} changed Go file(s)`);
       }
-
-      if (outputs.length) {
-        pi.sendMessage({
-          customType: "golangci-lint-result",
-          content: outputs.join("\n\n"),
-          display: true,
-        }, {
-          triggerTurn: true,
-          deliverAs: "followUp",
-        });
-        return;
-      }
-
-      if (silentOutputs.length) {
-        pi.sendMessage({
-          customType: "golangci-lint-result",
-          content: silentOutputs.join("\n\n"),
-          display: true,
-        }, {
-          deliverAs: "followUp",
-        });
-      }
+      pi.sendMessage({
+        customType: "golangci-lint-result",
+        content: outputs.join("\n\n"),
+        display: true,
+      }, {
+        triggerTurn: failed,
+        deliverAs: "followUp",
+      });
     } finally {
       lintRunning = false;
       updateStatus();

@@ -20,9 +20,19 @@ Requires Pi **1.10.0+** and Node.js **22.19+**. Background jobs need Unix. Insta
 
 > **Using a configured Jev provider?** Eligible checks can make billable requests automatically, including previews. Run `/jev status` to see which features can use it. [Review the defaults](docs/reference.md#jev-routing).
 
+## Choose how Pi works
+
+Press **Tab** in an empty, idle editor to cycle modes. The footer shows the active mode. With text in the editor, Tab still completes commands and paths. You can also use `/agents mode`.
+
+| Mode | Who does the work? |
+|---|---|
+| `agent` | The chat model works alone, with direct edits and shell access if enabled. No delegation. |
+| `orchestrator` (interactive default) | The chat model answers simple questions and delegates implementation. It cannot edit files or run shell commands directly. |
+| `planner` | The chat model reads, asks questions and drafts a plan without starting agents, running tests or editing project files. |
+
 ## Try it
 
-Suppose a parser test fails only on the second run. Start with a prompt like this:
+Suppose a parser test fails only on the second run. Switch to `agent` for this background job example:
 
 > Run the parser suite twice as a background job. While it runs, use `index` to map the parser and find where it stores state. Don't edit anything yet.
 
@@ -68,7 +78,13 @@ Need the full log? Use the `/output show <id>` command shown with the result. Pi
 
 **Ask for a review in plain language.** For example: “Review MR 969 for correctness and missing tests.” The chat model can use `delegate` to collect a local commit diff or, after confirmation, a GitLab MR in the current project. Agents share a change map instead of inserting the patch into the parent prompt. Agents can search the full saved diff and read selected files at a local commit without shell access. A blocked check does not cancel independent checks. No plan file or extra planner call is needed. The model decides when to delegate; a checklist alone does not start agents.
 
-Delegation is read-only and can use additional model calls. Choose a session preset with `/agents` (default: `gpt` with a ChatGPT subscription). Agents see only the supplied context, selected command results and dependency reports. They cannot rerun commands. Simple questions and explicit `task` calls stay on their usual path.
+Review agents are read-only. Delegation can use additional model calls. Choose a session preset with `/agents` (default: `gpt` with a ChatGPT subscription). Snapshot agents see the shared context, selected snapshots, scoped sources and dependency reports. They cannot rerun commands. Simple questions and explicit `task` calls stay on their usual path.
+
+**Delegate a change.** Ask Pi to fix a bug and have a tester run the regression suite. In a trusted project the orchestrator starts native agents without a batch prompt. Native workers and testers can edit files directly, use Bash and CodeMode, and run background jobs. Reviewers and explorers can read live files. Missing decisions go back to your chat.
+
+**Continue with the same agent.** Ask the orchestrator to send feedback to the original worker. The worker keeps its Pi history and model. Use a fresh reviewer for independent checks. `/agents sessions` lists current agents. `/tasks` shows assignments and `/usage agents` shows recorded usage. Local workers can run concurrently in different registered Git worktrees.
+
+**Trust matters.** Native execution runs as your user, not in a sandbox. Publication and infrastructure scopes are instructions, not OS permissions. Edits can survive failure or cancellation. For untrusted code, request a snapshot review instead. [Access and limits](docs/reference.md#agent-modes)
 
 **Check the evidence.** The orchestrator checks quoted new-side lines against the diff, groups duplicate reports, and flags disputes and unreviewed files. The parent still checks the reasoning. Compare real session exports with the [offline review benchmark](benchmarks/review/README.md).
 
@@ -76,11 +92,11 @@ Delegation is read-only and can use additional model calls. Choose a session pre
 
 **Save a model preset.** Run `/agents new` and pick 1–5 models from lightest to strongest. For multiple models, preview the difficulty thresholds. Mix providers if you want to send routine work to one provider and reserve a subscription for harder tasks. Only the selected agents receive their task data. Use `/agents` to switch, edit or delete a preset. `/agents settings` sets the concurrency limit (1–5 agents for chat, up to 3 for managed plans). Saved ladders persist; selection is per session.
 
-**For changes that need approval and verification**, use `orchestrate` with a [prepared plan](flow/README.md). Both paths pick models by difficulty without switching your chat model.
+**For changes that need a formal acceptance contract**, use `orchestrate` with a [prepared plan](flow/README.md). Both paths pick models by difficulty without switching your chat model.
 
 Split work by **what you can verify independently**, not by file. Keep a fix and its regression test in one plan. Give an unresolved question its own research plan. For larger stages, a planner splits the work into up to eight tasks. **Up to three agents run at once.** A dependent task sees the findings and staged edits it needs before it starts. There is no background queue.
 
-Each agent can read and search the approved snapshot. Only workers on an approved change can stage replacements, and each path has one owner. No child has a shell. [When parallel work starts and how to disable it](flow/README.md#параллельная-работа)
+In a prepared plan, each agent can read and search the approved snapshot. Only workers on an approved change can stage replacements, and each path has one owner. Prepared plans do not give children a shell. [When parallel work starts and how to disable it](flow/README.md#параллельная-работа)
 
 **Follow the work above the editor.** The todo panel shows active agents, dependencies, elapsed time and costs as sessions finish. Press `Alt+T` to collapse it or use `/todos` for details. Select an agent with ↑/↓ and press Enter to inspect recent tools, read files, tokens and results. Press `x` and confirm with `y` to stop that chat agent. Your own checklist stays separate.
 

@@ -12,6 +12,8 @@ function account(turns, seconds) {
   const sum = fn => sumKnown(turns.map(fn));
   return {
     calls: turns.length,
+    ...Object.fromEntries(categories.map(k => [k, sum(({usage}) =>
+      tokens(usage?.[k]) && categories.some(name => tokens(usage[name]) && usage[name] > 0) ? usage[k] : null)])),
     tokens: sum(({usage}) => {
       if (tokens(usage?.totalTokens) && usage.totalTokens > 0) return usage.totalTokens;
       if (!categories.every(k => tokens(usage?.[k]))) return null;
@@ -28,6 +30,26 @@ function account(turns, seconds) {
       if (!categories.every(k => tokens(usage?.[k]) && (!usage[k] || usage.cost?.[k] > 0))) return null;
       return sumKnown(categories.map(k => usage[k] ? usage.cost[k] : 0)) || null;
     }),
+  };
+}
+
+// Usage notes repeat on every turn. Native activity describes one dispatch,
+// not one assistant turn. Never infer reuse from a variant label or cache hit.
+function dispatchMetrics(native, stages) {
+  const notes = [...stages.values()];
+  const complete = native.length && native.length >= notes.length ? native : [];
+  const count = field => sumKnown(complete.map(a => {
+    const n = a?.activity?.[field];
+    return tokens(n) ? n : null;
+  }));
+  const flag = b => typeof b === 'boolean' ? Number(b) : null;
+  const dispatches = complete.length ? complete : notes;
+  return {
+    distinctAgents:dispatches.length && dispatches.every(a => typeof a?.agent === 'string' && a.agent)
+      ? new Set(dispatches.map(a => a.agent)).size : null,
+    reused:sumKnown(dispatches.map(a => flag(a?.reused))),
+    repeatedReads:count('repeatedReads'), repeatedCommands:count('repeatedCommands'),
+    repeatedErrors:count('repeatedErrors'), stalled:sumKnown(complete.map(a => flag(a?.activity?.stalled))),
   };
 }
 
@@ -49,6 +71,8 @@ export function exportSession(text, fixture, variant) {
     previous = entry.id;
   }
   const messages = entries.filter(e => e.type === 'message');
+  // Pi 1.10 records the initial system prompt as a message before the user.
+  if (messages[0]?.message.role === 'system') messages.shift();
   const users = messages.filter(e => e.message.role === 'user');
   const parents = messages.filter(e => e.message.role === 'assistant');
   const last = parents.at(-1);
@@ -68,8 +92,10 @@ export function exportSession(text, fixture, variant) {
     if (typeof note?.id !== 'string' || !note.id) throw new Error('Missing child stage id');
     children.push({usage:entry.usage, note});
     // One note per assistant turn, but duration belongs to the whole stage.
-    if (stages.has(note.id) && stages.get(note.id) !== note.seconds) throw new Error('Conflicting stage times');
-    stages.set(note.id, note.seconds);
+    const prior = stages.get(note.id);
+    if (prior && prior.seconds !== note.seconds) throw new Error('Conflicting stage times');
+    if (prior && (prior.agent !== note.agent || prior.reused !== note.reused)) throw new Error('Conflicting stage metadata');
+    stages.set(note.id, note);
   }
   const tools = messages.filter(e => e.message.role === 'toolResult' && ['delegate', 'orchestrate'].includes(e.message.toolName));
   const delegated = children.length || tools.length || parents.some(e => e.message.content.some(c =>
@@ -83,7 +109,13 @@ export function exportSession(text, fixture, variant) {
     observations:review.observations?.length,
     omitted:review.omittedObservations,
   };
-  if (variant === 'solo' && delegated) throw new Error('Solo session contains delegation');
+  const solo = variant === 'solo' || variant === 'A';
+  const batches = tools.map(e => e.message.details?.native?.agents);
+  const native = batches.every(batch => Array.isArray(batch) && batch.length) ? batches.flat() : [];
+  const activity = dispatchMetrics(native, stages);
+  // More dispatches than logged stages means the recorded spend is only a lower bound.
+  const accounted = children.length && native.length <= stages.size;
+  if (solo && delegated) throw new Error('Solo session contains delegation');
   const elapsed = Date.parse(last.timestamp) - Date.parse(users[0].timestamp);
   const parentMs = sumKnown(parents.map(e => e.message.durationMs));
   return {
@@ -94,7 +126,9 @@ export function exportSession(text, fixture, variant) {
     findings:answer.findings.map(claim => ({claim})),
     wallSeconds:amount(elapsed) ? elapsed / 1000 : null,
     parent:account(parents.map(e => e.message), parentMs === null ? null : parentMs / 1000),
-    child:children.length ? { ...account(children, sumKnown([...stages.values()])), agents:stages.size }
-      : variant === 'solo' ? {agents:0, calls:0, tokens:0, seconds:0, billedUsd:0, estimatedUsd:0} : null,
+    child:accounted ? { ...account(children, sumKnown([...stages.values()].map(s => s.seconds))), agents:stages.size, ...activity }
+      : solo ? {agents:0, calls:0, tokens:0, seconds:0, billedUsd:0, estimatedUsd:0,
+          ...Object.fromEntries([...categories, ...Object.keys(activity)].map(k => [k,0]))}
+      : tools.length ? activity : null,
   };
 }

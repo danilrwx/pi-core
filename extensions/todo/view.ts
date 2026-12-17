@@ -7,14 +7,17 @@ const GLYPH: Record<Todo["status"], string> = {
 };
 interface ThemeLike { fg(token: string, text: string): string; bold?(text: string): string }
 
-export function todoLines(todos: Todo[], options: { collapsed?: boolean; maxRows?: number; width?: number; theme: ThemeLike }): string[] {
+export function todoLines(todos: Todo[], options: { activity?: string; collapsed?: boolean; maxRows?: number; width?: number; theme: ThemeLike }): string[] {
   if (!todos.length) return [];
   const { collapsed = false, maxRows = 10, width = 200, theme } = options;
   const totals = counts(todos);
   const active = todos.find((todo) => todo.status === "in_progress");
+  const activity = totals.total > totals.completed + totals.cancelled ? options.activity : undefined;
+  const paused = activity && activity !== 'Running';
   const title = `Todos (${totals.completed}/${totals.total})`;
   const head = theme.fg("accent", theme.bold ? theme.bold(title) : title) +
-    (active ? theme.fg("muted", ` · ${active.activeForm ?? active.content}`) : "") +
+    (activity ? theme.fg(paused ? 'warning' : 'accent', ' · '+activity) : '') +
+    (paused ? theme.fg('muted', ' · '+(totals.total-totals.completed-totals.cancelled)+' open') : active ? theme.fg("muted", ` · ${active.activeForm ?? active.content}`) : "") +
     (collapsed ? theme.fg("dim", " · alt+t expand") : "");
   if (collapsed) return [truncateToWidth(head, width, "")];
   const pick = (budget: number) => {
@@ -33,10 +36,12 @@ export function todoLines(todos: Todo[], options: { collapsed?: boolean; maxRows
   for (const todo of visible) {
     const text = todo.status === "completed"
       ? theme.fg("success", todo.content)
-      : todo.status === "in_progress"
+      : todo.status === "in_progress" && !paused
         ? theme.fg("accent", `${todo.content}${todo.activeForm ? ` — ${todo.activeForm}` : ""}`)
         : todo.status === "cancelled" ? theme.fg("muted", todo.content) : theme.fg("text", todo.content);
-    lines.push(truncateToWidth(`${theme.fg("muted", `${GLYPH[todo.status]} `)}${text}`, width, ""));
+    const glyph = todo.blockedReason ? '[!]' : paused && todo.status==='in_progress' ? '[ ]' : GLYPH[todo.status];
+    const reason = todo.blockedReason ? theme.fg('warning',' — '+todo.blockedReason) : '';
+    lines.push(truncateToWidth(theme.fg('muted', glyph+' ')+text+reason, width, '…'));
   }
   if (hidden > 0) {
     const hiddenCompleted = todos.filter((todo) => !keepIds.has(todo) && todo.status === "completed").length;
@@ -74,7 +79,8 @@ export function flowLines(flow:FlowProgress, width=Infinity, collapsed=false, th
       row.status==='failed' || row.status==='blocked' ? 'error' : 'muted';
     const operation = row.status==='running' ? row.current : undefined;
     const subject = operation ? operation.tool+(operation.path ? ' '+operation.path : '') : row.goal;
-    const text = '  '+symbols[row.status]+' '+row.role+(subject ? ' · '+subject : '');
+    const child = row.agent ? ' · '+row.agent+(row.reused === true ? ' (reused)' : row.reused === false ? ' (new)' : '') : '';
+    const text = '  '+symbols[row.status]+' '+row.role+child+(subject ? ' · '+subject : '');
     const usage = row.tokens != null && columns >= 60 ? row.tokens+' tok · ' : '';
     const right = (row.model && visibleWidth(row.model+usage)+visibleWidth(detail)+visibleWidth(row.role)+28<=columns ? row.model+' · ' : '')+usage+detail;
     const left = Number.isFinite(width) ? truncateToWidth(text,Math.max(4,columns-visibleWidth(right)-2),'…') : text;
@@ -88,10 +94,10 @@ export function flowLines(flow:FlowProgress, width=Infinity, collapsed=false, th
 
 /** Persistent panel above the editor; updates repaint in place instead of re-registering. */
 export class TodoPanel {
-  private state: { todos: Todo[]; collapsed: boolean; flow?: FlowProgress } = { todos: [], collapsed: false };
+  private state: { todos: Todo[]; collapsed: boolean; activity?: string; flow?: FlowProgress } = { todos: [], collapsed: false };
   private cached?: { width: number; lines: string[] };
   constructor(private tui: { requestRender(): void }, private theme: ThemeLike) {}
-  set(todos: Todo[], collapsed: boolean, flow?:FlowProgress): void { this.state = { todos, collapsed, flow }; this.cached = undefined; this.tui.requestRender(); }
+  set(todos: Todo[], collapsed: boolean, flow?:FlowProgress, activity?:string): void { this.state = { todos, collapsed, flow, activity }; this.cached = undefined; this.tui.requestRender(); }
   invalidate(): void { this.cached = undefined; }
   render(width: number): string[] {
     if (!this.cached || this.cached.width !== width) {
@@ -99,12 +105,14 @@ export class TodoPanel {
       const incomplete = flow?.plan==='delegate' && ['partial','blocked','needs_decision','cancelled'].includes(flow.phase);
       const backToPlan = todos.length && flow?.ended !== undefined && (flow.phase === 'completed' || incomplete);
       const lines = flow && !backToPlan ? flowLines(flow,width,collapsed,this.theme,Date.now(),todos)
-        : todoLines(todos, {collapsed,theme:this.theme,width});
+        : todoLines(todos, {collapsed,theme:this.theme,width,activity:this.state.activity});
       if (flow && backToPlan && incomplete) {
         const n = flow.rows.filter(r=>r.status==='completed').length;
-        const state = flow.followup ? 'Parent follow-up' : flow.phase==='needs_decision' ? 'Needs decision' : 'Incomplete review';
+        const state = flow.followup ? 'Parent follow-up' : flow.phase==='needs_decision' ? 'Needs decision' : flow.rows.some(row=>row.role==='worker') ? 'Incomplete implementation'
+          : flow.rows.some(row=>row.role==='reviewer') ? 'Incomplete review'
+          : flow.rows.some(row=>row.role==='tester') ? 'Incomplete testing' : 'Incomplete research';
         const label = state+' · Agents '+n+'/'+flow.rows.length+' · /todos';
-        if (collapsed) lines[0] = truncateToWidth(this.theme.fg('warning',label),width,'…');
+        if (collapsed) lines[0] = truncateToWidth(this.theme.fg('warning',(this.state.activity ? this.state.activity+' · ' : '')+label),width,'…');
         else {
           lines.push(truncateToWidth(this.theme.fg('warning',label)+(flow.spending ? ' · '+flow.spending : ''),width,'…'));
           const detail = flow.followup ?? flow.reason;
@@ -112,7 +120,7 @@ export class TodoPanel {
         }
       } else if (flow && backToPlan && !collapsed) {
         const detail = flow.spending ? ' · '+flow.spending : '';
-        lines.push(truncateToWidth(this.theme.fg('dim','Agents completed · /todos'+detail),width,'…'));
+        lines.push(truncateToWidth(this.theme.fg('dim','Last batch completed · /todos'+detail),width,'…'));
       }
       this.cached = {width,lines};
     }

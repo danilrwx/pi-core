@@ -159,5 +159,24 @@ export function snapshotTools(files: Record<string, string>, writable: string[],
       return result('Staged in memory');
     },
   });
+  if (large && allowed.size) tools.push({
+    name:'snapshot_edit', label:'Edit snapshot', executionMode:'sequential',
+    description:'Replace one unique literal in a writable file in memory. Include context to disambiguate. Use snapshot_read to inspect staged edits.',
+    parameters:Type.Object({path:pathSchema, oldText:Type.String({minLength:1,maxLength:maxBytes}),newText:Type.String({maxLength:maxBytes})},{additionalProperties:false}),
+    async execute(_id,args,signal) {
+      signal?.throwIfAborted();
+      const path=field(args,'path');
+      if (!allowed.has(path)) throw new Error('Snapshot path not writable');
+      const text=read(path), old=field(args,'oldText'), replacement=field(args,'newText');
+      if (!old || !validText(old) || !validText(replacement) || text===undefined) throw new Error('Invalid edit or missing snapshot file');
+      const at=text.indexOf(old);
+      if (at<0 || at!==text.lastIndexOf(old)) throw new Error('Expected exactly one match, include more context');
+      const next=text.slice(0,at)+replacement+text.slice(at+old.length);
+      if (!validText(next)) throw new Error('Expected valid text of at most 64 KiB');
+      view.set(path,next);
+      changes.set(path,next);
+      return result('Staged in memory');
+    },
+  });
   return tools;
 }

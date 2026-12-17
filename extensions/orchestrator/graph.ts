@@ -10,7 +10,7 @@ const fields = ['id', 'role', 'goal', 'dependsOn', 'write'];
 const roles = new Set<Task['role']>(['explorer', 'reviewer', 'worker', 'tester']);
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 
-export function parseTasks(reply: string, writable: string[], max = 8): Task[] {
+export function parseTasks(reply: string, writable: string[], max = 8, native = false): Task[] {
   if (!Number.isSafeInteger(max) || max < 1) throw new Error('Invalid task limit');
   const tasks: Task[] = JSON.parse(reply);
   if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > max) throw new Error(`Expected 1 to ${max} tasks`);
@@ -26,7 +26,7 @@ export function parseTasks(reply: string, writable: string[], max = 8): Task[] {
     if (!Array.isArray(dependsOn) || !dependsOn.every(validId) || new Set(dependsOn).size !== dependsOn.length) {
       throw new Error('Invalid or duplicate dependency');
     }
-    if (!Array.isArray(write) || (role === 'worker') !== (write.length > 0)) throw new Error('Invalid write assignment');
+    if (!Array.isArray(write) || (native ? write.length !== 0 : (role === 'worker') !== (write.length > 0))) throw new Error('Invalid write assignment');
     for (const path of write) {
       if (typeof path !== 'string' || !unclaimed.delete(path)) throw new Error('Unauthorized or duplicate write path');
     }
@@ -56,6 +56,7 @@ export function parseTasks(reply: string, writable: string[], max = 8): Task[] {
 export async function runTasks<T>(tasks: Task[], run: (task: Task, dependencies: Map<string, T>, signal: AbortSignal) => Promise<T>,
   signal: AbortSignal, concurrency = 3,
   isolated?: { failed(task: Task, error: unknown): void; skipped(task: Task, dependency: string): void },
+  rootKey?: (task: Task) => string | undefined,
 ): Promise<Map<string, T>> {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > (isolated ? 5 : 3)) throw new Error('Invalid agent concurrency');
   const failure = new AbortController();
@@ -63,6 +64,9 @@ export async function runTasks<T>(tasks: Task[], run: (task: Task, dependencies:
   const results = new Map<string, T>();
   const pending = new Set(tasks);
   const running = new Set<Promise<void>>();
+  // Resolve every key before starting work. An omitted key leaves snapshot tasks independent.
+  const roots = new Map(tasks.map(task => [task, rootKey?.(task)]));
+  const busy = new Set<string>();
 
   // A dependent cannot have started before its failed prerequisite finished.
   function skipDependents(id: string) {
@@ -94,8 +98,14 @@ export async function runTasks<T>(tasks: Task[], run: (task: Task, dependencies:
     for (const task of pending) {
       if (running.size >= concurrency || stop.aborted) break;
       if (!task.dependsOn.every(id => results.has(id))) continue;
+      const root = roots.get(task);
+      if (root !== undefined && busy.has(root)) continue;
+      if (root !== undefined) busy.add(root);
       pending.delete(task);
-      const work = execute(task).finally(() => running.delete(work));
+      const work = execute(task).finally(() => {
+        running.delete(work);
+        if (root !== undefined) busy.delete(root);
+      });
       running.add(work);
     }
     if (!running.size) throw new Error('Unresolvable task dependencies');

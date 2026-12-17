@@ -1,9 +1,11 @@
 import { calculateCost, type Usage } from '@earendil-works/pi-ai';
+import { validAgent } from './flow-progress.ts';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 
 export const AGENT_USAGE = 'pi-core:agent:v1';
 type Model = NonNullable<ExtensionContext['model']>;
-type Meta = { id:string; plan:string; role:string; parent:string; seconds:number; failed:boolean; subscription:boolean };
+// id groups the turns of one dispatch. agent identifies the child across dispatches.
+type Meta = { id:string; plan:string; role:string; parent:string; seconds:number; failed:boolean; subscription:boolean; agent?:string; reused?:boolean };
 export type AgentCall = Meta & { model:string; usage:Usage; price:number|null; baseline:number|null };
 type RecordUsage = Parameters<ExtensionAPI['appendUsage']>[0];
 
@@ -32,6 +34,9 @@ export function agentCalls(entries:readonly unknown[]):AgentCall[] {
       const m = JSON.parse(e.note);
       if (![m.id,m.plan,m.role,m.parent,e.model,e.provider].every(v => typeof v === 'string' && !/[\x00-\x1f\x7f-\x9f]/.test(v)) ||
           !Number.isFinite(m.seconds) || ![m.price,m.baseline].every(v => v === null || (Number.isFinite(v) && v > 0))) continue;
+      // Older records lack child metadata. Keep their accounting, never guess reuse.
+      if (!validAgent(m.agent)) delete m.agent;
+      if (typeof m.reused !== 'boolean') delete m.reused;
       calls.push({...m,model:`${e.provider}/${e.model}`,usage:e.usage});
     } catch { /* Skip malformed session metadata. */ }
   }
@@ -50,9 +55,17 @@ export function agentTotals(calls:AgentCall[]) {
   };
   const price = sum(c=>c.price), baseline = sum(c=>c.baseline);
   const billed = sum(c=>!c.subscription && c.usage.cost.totalFromProvider ? c.usage.cost.total : null);
-  const input = sum(c=>c.usage.input), output = sum(c=>c.usage.output);
-  const read = sum(c=>c.usage.cacheRead), write = sum(c=>c.usage.cacheWrite);
-  const tokens = sum(c=>c.usage.input+c.usage.output+c.usage.cacheRead+c.usage.cacheWrite);
+  const count = (key:'input'|'output'|'cacheRead'|'cacheWrite') => sum(c=>Number.isSafeInteger(c.usage[key]) ? c.usage[key] : null);
+  const input = count('input'), output = count('output');
+  const read = count('cacheRead'), write = count('cacheWrite');
+  const prompt = input === null || read === null || write === null ? null : input + read + write;
+  const cacheRatio = prompt && read !== null ? read / prompt : null;
+  const tokens = prompt === null || output === null ? null : prompt + output;
   const delta = baseline && price != null ? baseline - price : null;
-  return {agents:new Set(calls.map(c=>c.id)).size, calls:calls.length, input,output,read,write,tokens,price,baseline,billed,delta};
+  const runs = new Map(calls.map(c=>[c.id,c]));
+  const children = calls.length && calls.every(c=>c.agent && c.agent===runs.get(c.id)?.agent)
+    ? new Set(calls.map(c=>c.agent)).size : null;
+  const reused = calls.length && calls.every(c=>typeof c.reused==='boolean' && c.reused===runs.get(c.id)?.reused)
+    ? [...runs.values()].filter(c=>c.reused).length : null;
+  return {agents:runs.size, children, reused, cacheRatio, calls:calls.length, input,output,read,write,tokens,price,baseline,billed,delta};
 }

@@ -11,6 +11,7 @@ const ENTRY = "pi-core:todo";
 
 export default function todo(pi: ExtensionAPI) {
   const states = new Map<string, Todo[]>();
+  let activity = 'Paused';
   let collapsed = false;
   let flow: FlowProgress | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -20,7 +21,7 @@ export default function todo(pi: ExtensionAPI) {
       clearInterval(timer);
       timer = undefined;
     } else if (!timer) {
-      timer = setInterval(() => panel?.set(current(),collapsed,flow),1000);
+      timer = setInterval(() => panel?.set(current(),collapsed,flow,activity),1000);
       timer.unref();
     }
   }
@@ -47,10 +48,10 @@ export default function todo(pi: ExtensionAPI) {
     if (!panel) {
       ctx.ui.setWidget("todo", (tui, theme) => {
         panel = new TodoPanel(tui, theme);
-        panel.set(current(), collapsed, flow);
+        panel.set(current(), collapsed, flow, activity);
         return panel;
       }, { placement: "aboveEditor" });
-    } else panel.set(todos, collapsed, flow);
+    } else panel.set(todos, collapsed, flow, activity);
   }
   function store(todos: Todo[], save = true) {
     const id = sessionId();
@@ -64,6 +65,7 @@ export default function todo(pi: ExtensionAPI) {
     ctx = context;
     const id = context.sessionManager.getSessionId();
     panel = undefined;
+    activity = 'Paused';
     setFlow();
     let todos: Todo[] | undefined;
     for (const entry of context.sessionManager.getBranch()) {
@@ -93,7 +95,15 @@ export default function todo(pi: ExtensionAPI) {
   });
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
-  pi.on("agent_end", () => {
+  pi.on('agent_start', () => { activity = 'Running'; render(); });
+  pi.on("agent_end", (event) => {
+    let stop: string | undefined;
+    for (let i=(event.messages?.length ?? 0)-1; i>=0; i--) {
+      const message=event.messages[i];
+      if (message.role==='assistant') { stop=message.stopReason; break; }
+    }
+    activity = stop === 'aborted' ? 'Interrupted' : stop === 'error' ? 'Model error' : stop === 'length' ? 'Output limit' : 'Paused';
+    render();
     const id = sessionId();
     if (!id) return;
     if (isTerminal(current())) clearPending.add(id); else clearPending.delete(id);
@@ -128,6 +138,7 @@ export default function todo(pi: ExtensionAPI) {
       "Use todo_write for multi-step work (3+ steps), not for trivial tasks. Do not copy delegate or orchestrate subtasks: the panel tracks them automatically.",
       "When you personally inspect missing evidence after incomplete delegation, include agentFollowup with what you checked, concrete source references and remaining limits. Never mark a skipped check as verified.",
       "Send the full list each time; keep exactly one item in_progress while you work, and mark it completed as soon as it is done.",
+      "A completed batch does not complete the plan. Continue authorized, unblocked work before answering. If you must stop, update the list, set blocked items to pending with blockedReason, and explain what remains and why. Never replay uncertain actions or treat old todos as authorization.",
       "Keep items short and imperative, and use activeForm for the present-continuous label shown while an item is in progress.",
     ],
     parameters: Type.Object({
@@ -135,6 +146,7 @@ export default function todo(pi: ExtensionAPI) {
       todos: Type.Array(Type.Object({
         content: Type.String({ description: "Short imperative task label" }),
         status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed"), Type.Literal("cancelled")]),
+        blockedReason: Type.Optional(Type.String({minLength:1,maxLength:240,description:'For pending items only: specific blocker and next requirement.'})),
         activeForm: Type.Optional(Type.String({ description: "Present-continuous label, e.g. writing the parser" })),
       }), { description: "The complete list; replaces the previous one" }),
     }, { additionalProperties: false }),
@@ -163,14 +175,14 @@ export default function todo(pi: ExtensionAPI) {
     if (!current().length && !flow) return context.ui.notify('No tasks yet.', 'info');
     if (context.mode === 'tui' && typeof context.ui.custom === 'function') {
       const session = sessionId();
-      return showTasks(context, () => session === sessionId() ? {todos:current(), flow} : {todos:[]},
+      return showTasks(context, () => session === sessionId() ? {todos:current(), flow, activity} : {todos:[]},
         target => pi.events.emit(FLOW_CANCEL, target));
     }
-    context.ui.notify(taskDetails(current(), flow).map(section => section.join('\n')).join('\n\n'), 'info');
+    context.ui.notify(taskDetails(current(), flow, Date.now(), activity).map(section => section.join('\n')).join('\n\n'), 'info');
   }
   pi.registerShortcut('ctrl+shift+y', {description:'View task details', handler:details});
   pi.registerShortcut("alt+t", { description: "Collapse or expand the todo panel", handler: () => { collapsed = !collapsed; render(); } });
-  pi.registerCommand("todos", {
+  for (const name of ["todos", "tasks"]) pi.registerCommand(name, {
     description: "View tasks and agent progress",
     getArgumentCompletions: (prefix) => completeArgs(prefix, ["clear", "collapse", "expand"], {},
       { clear: "remove every task", collapse: "hide task rows", expand: "show task rows" }),

@@ -81,6 +81,7 @@ test("panel shows glyphs, active label, overflow and collapsed state", () => {
 test("todo_write persists snapshots, skips no-ops and renders the panel", async () => {
   const h = harness();
   await h.emit("session_start");
+  await h.emit("agent_start");
   const first = await h.call({ todos: [{ content: "Plan", status: "completed" }, { content: "Build", status: "in_progress" }] });
   assert.equal(first.content[0].text, "Todos updated: 1/2 completed · in progress: Build");
   assert.equal(h.entries.length, 1);
@@ -115,6 +116,17 @@ test("state restores from custom entries, falls back to tool details and stays p
   await other.emit("session_start");
   await h.call({ todos: [{ content: "Only s1", status: "pending" }] });
   assert.doesNotMatch(other.render().join("\n"), /Only s1/);
+});
+
+test("/tasks opens the same saved list as /todos without changing it", async () => {
+  const h = harness();
+  await h.emit("session_start");
+  await h.call({ todos: [{ content: "Check logs", status: "pending" }] });
+  await h.commands.get("tasks").handler("", h.context);
+  await h.command("");
+  assert.match(h.notices[0].message, /Check logs/);
+  assert.deepEqual(h.notices[0], h.notices[1]);
+  assert.equal(h.entries.length, 1);
 });
 
 test("/todos clear, collapse shortcut and argument completions work", async () => {
@@ -265,7 +277,7 @@ test('one compact header and live task details with the actual model, full goal 
   assert.match(view(),/correctness · reviewer · running/);
   flow.task('correctness','reviewer','completed',{summary:'Проверено\x1b[31m'});
   flow.finish('completed');
-  assert.match(h.render().join(' '),/Итоги.*Agents completed · \/todos/);
+  assert.match(h.render().join(' '),/Итоги.*Last batch completed · \/todos/);
   assert.doesNotMatch(h.render().join(' '),/reviewer/);
   for(let i=0;i<20;i++) overlay.handleInput('\x1b[B');
   assert.match(view(),/конец/);
@@ -291,6 +303,17 @@ test('terminal parent todos do not imply completed reviews; parent follow-up pre
   await h.command('');
   assert.match(h.notices.at(-1).message,/Checked a.ts:24/);
   assert.match(h.notices.at(-1).message,/tester · blocked/);
+});
+
+test('a stopped tester does not appear as an incomplete review',async t=>{
+  const h=harness();
+  await h.emit('session_start');
+  t.after(()=>h.emit('session_shutdown'));
+  await h.call({todos:[{content:'Verify',status:'in_progress'}]});
+  const flow=trackFlow('s1','delegate',data=>h.handlers.get(FLOW_PROGRESS)(data));
+  flow.task('e2e','tester','cancelled');
+  flow.finish('blocked','Team token budget reached');
+  assert.match(h.render().join(' '),/Incomplete testing · Agents 0\/1/);
 });
 
 async function monitor(h) {
@@ -429,4 +452,72 @@ test('escalation keeps the original running timestamp and cumulative usage', t =
   flow.tokens('inspect',7);
   assert.equal(frame.rows[0].started,100);
   assert.equal(frame.rows[0].tokens,20);
+});
+
+
+test('/tasks preserves fresh and reused child identities across live updates and restore',async t=>{
+  const h = harness();
+  await h.emit('session_start');
+  t.after(()=>h.emit('session_shutdown'));
+  let frame;
+  const tracker = trackFlow('s1','delegate',data=>{frame=data;h.pi.events.emit(FLOW_PROGRESS,data);});
+  tracker.task('initial','worker','running');
+  tracker.agent('initial','child-3',false);
+  tracker.task('initial','worker','completed');
+  tracker.task('check','tester','running');
+  const ui = await monitor(h);
+  tracker.agent('check','child-3',true);
+  assert.match(ui.view(),/Child sessions reused on 1\/2 tracked tasks/);
+  assert.match(ui.view(),/Child: child-3 · reused/);
+  assert.match(ui.view(),/initial · worker · completed · child-3 · new/);
+  assert.match(h.render().join('\n'),/child-3 \(reused\)/);
+  tracker.task('check','tester','completed');
+  tracker.finish('completed');
+  const finished = frame;
+  tracker.agent('check','late',false);
+  assert.equal(frame,finished);
+  const restored = harness(h.entries);
+  await restored.emit('session_start');
+  await restored.commands.get('tasks').handler('',restored.context);
+  const text = restored.notices.at(-1).message;
+  assert.match(text,/Child: child-3 · new/);
+  assert.match(text,/Child: child-3 · reused/);
+  assert.match(text,/Tokens: unknown/);
+});
+
+test('invalid child IDs and missing reuse flags are not treated as fresh assignments',async()=>{
+  let frame;
+  const tracker = trackFlow('s1','delegate',data=>{frame=data;});
+  tracker.task('check','tester','running');
+  for(const id of ['','bad\nname','bad\x1b[2J','bad\u202e','x'.repeat(129)]) {
+    tracker.agent('check',id,false);
+    assert.equal(frame.rows[0].agent,undefined);
+    const saved = readProgress({...frame,rows:[{...frame.rows[0],agent:id,reused:'false'}]},'s1');
+    assert.equal(saved.rows[0].agent,undefined);
+    assert.equal(saved.rows[0].reused,undefined);
+  }
+  const h = harness();
+  await h.emit('session_start');
+  h.pi.events.emit(FLOW_PROGRESS,{...frame,ended:Date.now(),rows:[{...frame.rows[0],agent:'child-A'}]});
+  await h.commands.get('tasks').handler('',h.context);
+  assert.match(h.notices.at(-1).message,/Child: child-A · reuse unknown/);
+});
+
+test('parent lifecycle is distinct from a completed batch and restored task labels', async () => {
+  const h=harness(); await h.emit('session_start'); await h.emit('agent_start');
+  const todos=[{status:'in_progress',content:'Build',activeForm:'Building'}, {status:'pending',content:'Publish',blockedReason:'CI failed'}];
+  await h.call({todos});
+  assert.match(h.render()[0],/Running.*Building/);
+  await h.emit('agent_end',{messages:[{role:'assistant',stopReason:'stop'}]});
+  assert.match(h.render()[0],/Paused · 2 open/);
+  assert.doesNotMatch(h.render().join(' '),/Building|•/);
+  assert.match(h.render().join(' '),/Publish — CI failed/);
+  await h.command('');
+  assert.match(h.notices.at(-1).message,/Paused.*\n\[paused\] Build\n\[blocked\] Publish — CI failed/);
+  const restored=harness(h.entries); await restored.emit('session_start');
+  assert.match(restored.render()[0],/Paused/);
+  await h.emit('agent_start'); assert.match(h.render()[0],/Running/);
+  await h.emit('agent_end',{messages:[{role:'assistant',stopReason:'aborted'}]});
+  await h.command('collapse'); assert.match(h.render()[0],/Interrupted/);
+  assert.throws(()=>normalizeTodos([{...todos[0],blockedReason:'wrong'}]),/pending/);
 });

@@ -1,0 +1,11 @@
+[
+  {
+    "id": "bookings",
+    "files": ["bookings/schedule.mjs", "bookings/queue.mjs", "bookings/ledger.mjs", "bookings/reports.mjs", "bookings/desk.mjs"],
+    "issues": [
+      {"id":"party-capacity", "file":"bookings/queue.mjs", "line":63, "reason":"BookingDesk.reserve calls promote after each request. It subtracts confirmed party count rather than occupied seats from capacity. At capacity three, two successive two-seat requests both confirm and are charged, leaving free = -1. The second party should wait without a debit."},
+      {"id":"refund-quote", "file":"bookings/ledger.mjs", "line":21, "reason":"Confirmation debits the stored per-seat quote, but BookingDesk.cancel passes the current programme item to reversal. Confirm two seats at 500 cents, reprice to 700 before start, then cancel: the ledger refunds 1400 rather than the original 1000 cents, leaving a -400 balance instead of zero."},
+      {"id":"door-day", "file":"bookings/reports.mjs", "line":38, "reason":"doorList filters confirmed tickets by UTC date while Programme.on builds sections by venue date. At offset +120 minutes, a workshop starting 2030-06-01T22:30Z appears on June 2 locally. Its confirmed party is omitted from the June 2 arrivals section, and June 1 has no section for it, so it never appears at the door."}
+    ]
+  }
+]

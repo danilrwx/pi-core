@@ -12,16 +12,35 @@ function run(fixture, variant, matches, reviewedFiles = []) {
   return {fixture, variant, reviewedFiles, findings:matches.map((match, i) => ({claim:`test ${i}`, match}))};
 }
 
+function checkPatch(fixture) {
+  const files = read(`fixtures/${fixture.id}.patch`).split(/^diff --git /m).slice(1);
+  assert.deepEqual(files.map(f => f.match(/^\+\+\+ b\/(.*)/m)[1]), fixture.files);
+  const sources = files.map(file => {
+    const [, count, body] = file.match(/^@@ -0,0 \+1,(\d+) @@\n([\s\S]*)/m);
+    const lines = body.trimEnd().split('\n');
+    assert.equal(lines.length, Number(count));
+    assert.ok(lines.every(line => line.startsWith('+')));
+    return lines.map(line => line.slice(1));
+  });
+  for (const {file, line} of fixture.issues) {
+    const source = sources[fixture.files.indexOf(file)];
+    assert.ok(Number.isInteger(line) && source?.[line - 1]?.trim(), `${fixture.id}: ${file}:${line}`);
+  }
+}
+
 test('synthetic MR patches include all expected files, valid issue anchors and a clean control', () => {
   assert.ok(fixtures.length >= 3 && fixtures.some(f => f.issues.length === 0));
-  for (const fixture of fixtures) {
-    const patch = read(`fixtures/${fixture.id}.patch`);
-    const files = patch.split('diff --git ').slice(1);
-    assert.deepEqual(files.map(f => f.match(/\+\+\+ b\/(.*)/)[1]), fixture.files);
-    for (const issue of fixture.issues) {
-      const lines = files[fixture.files.indexOf(issue.file)].split('\n').filter(l => /^\+(?!\+)/.test(l));
-      assert.ok(lines[issue.line - 1]?.trim().length > 1);
-    }
+  fixtures.forEach(checkPatch);
+});
+
+test('harder suite manifests match their multi-file patches and issue anchors', () => {
+  for (const id of ['bookings', 'ledger', 'timetable']) {
+    const manifest = JSON.parse(read(`fixtures/${id}.json`));
+    assert.deepEqual(manifest.map(f => f.id), [id]);
+    const [fixture] = manifest;
+    assert.ok(fixture.files.length > 1);
+    assert.equal(fixture.issues.length === 0, id === 'timetable');
+    checkPatch(fixture);
   }
 });
 
@@ -124,4 +143,88 @@ test('subscription, missing telemetry and malformed sessions are not treated as 
   assert.equal(unpriced.parent.estimatedUsd, null);
   assert.throws(() => exportSession(session().replace('"parentId":"e0"','"parentId":null'),'feed','solo'), /linear/);
   assert.throws(() => exportSession(session().replace('"stopReason":"stop"','"stopReason":"error"'),'feed','solo'), /completed/);
+});
+
+const native = (reused, activity) => ({type:'message',message:{role:'toolResult',toolName:'delegate',
+  details:{native:{agents:[{agent:'private-id',model:'private-model',reused,activity}]}}}});
+
+test('export separates dispatches, unique children, cache tokens and observed repeat work', () => {
+  const first = {agent:'private-id', reused:false}, second = {...first,reused:true};
+  const log = session([
+    stage('a',2,first), native(false,{repeatedReads:1,repeatedCommands:2,repeatedErrors:1,stalled:true}),
+    stage('b',3,second), stage('b',3,second), native(true,{repeatedReads:3,repeatedCommands:0,repeatedErrors:0,stalled:false}),
+  ]);
+  const report = exportSession(log,'feed','F');
+  assert.doesNotMatch(JSON.stringify(report), /private/);
+  assert.throws(() => exportSession(log,'feed','A'), /delegation/);
+  assert.equal(report.child.agents,2);
+  assert.equal(report.child.distinctAgents,1);
+  assert.equal(report.child.reused,1);
+  assert.equal(report.child.repeatedReads,4);
+  assert.equal(report.child.repeatedCommands,2);
+  assert.equal(report.child.repeatedErrors,1);
+  assert.equal(report.child.stalled,1);
+  report.findings[0].match = 'cursor';
+  const summary = compare(fixtures,[report]).variants.F.available;
+  assert.equal(summary.cacheRead,8);
+  assert.equal(summary.cacheWrite,4);
+  assert.equal(summary.child.cacheRead,6);
+  assert.equal(summary.parent.cacheRatio,2/7);
+  assert.equal(summary.cacheRatio,2/7);
+  assert.equal(summary.tokens,40);
+});
+
+test('legacy notes, partial activity and absent cache telemetry stay unknown; no guessing from variant', () => {
+  const old = exportSession(session([stage('a',1)]),'feed','F');
+  assert.equal(old.child.distinctAgents,null);
+  assert.equal(old.child.reused,null);
+  assert.equal(old.child.stalled,null);
+  const notes = exportSession(session([stage('a',1,{reused:true}),stage('a',1,{reused:true})]),'feed','F');
+  assert.equal(notes.child.reused,1);
+  assert.equal(notes.child.repeatedReads,null);
+  const partial = exportSession(session([stage('a',1),native(false,{repeatedReads:0}),native(true,{repeatedReads:1,stalled:true})]),'feed','F');
+  partial.findings[0].match = 'cursor';
+  assert.equal(compare(fixtures,[partial]).variants.F.available.billedUsdPerSuccess,null);
+  assert.equal(partial.child.repeatedReads,1);
+  assert.equal(partial.child.stalled,null);
+  assert.equal(partial.child.repeatedCommands,null);
+  const solo = exportSession(session().replace('"cacheRead":2,',''),'feed','A');
+  assert.equal(solo.child.cacheRead,0);
+  assert.equal(solo.parent.cacheRead,null);
+  assert.equal(solo.parent.cacheWrite,1);
+  assert.equal(solo.child.reused,0);
+});
+
+test('paired E/F contrast includes cost of unsuccessful reviews, separate prices and missing values', () => {
+  const scored = (id,variant,matches,files,price) => ({...run(id,variant,matches,files),
+    parent:{estimatedUsd:price,billedUsd:price},child:{estimatedUsd:1,billedUsd:null,repeatedReads:variant==='F'?1:3}});
+  const e = scored('feed','E',['cursor'],['feed.mjs'],2);
+  const f = scored('feed','F',['cursor'],['feed.mjs'],1);
+  const bounds = ['bounds.mjs'];
+  const result = compare(fixtures,[e,f,scored('bounds','E',[null],bounds,3),scored('bounds','F',[],bounds,1),
+    run('cart','A',[]),run('cart','F',['tier','zero'],['cart.mjs'])]);
+  assert.deepEqual(result.common,[]);
+  assert.equal(result.variants.F.perFixture[0].success,false);
+  const {common,fresh,reuse,reuseMinusFresh} = result.reuseVsFresh;
+  assert.deepEqual(common,['feed','bounds']);
+  assert.equal(fresh.successes,1);
+  assert.equal(fresh.estimatedUsdPerSuccess,7);
+  assert.equal(reuse.successes,2);
+  assert.equal(reuse.estimatedUsdPerSuccess,2);
+  assert.equal(reuseMinusFresh.estimatedUsdPerSuccess,-5);
+  assert.equal(reuseMinusFresh.child.repeatedReads,-4);
+  assert.equal(reuseMinusFresh.billedUsdPerSuccess,null);
+  assert.equal(reuseMinusFresh.cacheRatio,null);
+  assert.equal(compare(fixtures,[e]).reuseVsFresh,null);
+  const failed = compare(fixtures,[{...e,findings:[]}]).variants.E.available;
+  assert.equal(failed.estimatedUsdPerSuccess,null);
+  assert.throws(() => compare(fixtures,[{...f,child:{repeatedReads:0.5}}]), /repeatedReads/);
+});
+
+test('Pi 1.10 initial system message does not count as a second review prompt',()=>{
+  const [header,user,...rest]=session().split('\n').map(JSON.parse);
+  const initial={type:'message',id:'start',parentId:null,message:{role:'system',content:'private'}};
+  const log=[header,initial,{...user,parentId:'start'},...rest].map(r=>JSON.stringify(r)).join('\n');
+  assert.deepEqual(exportSession(log,'feed','A'),exportSession(session(),'feed','A'));
+  assert.throws(()=>exportSession(log.replace('"system"','"user"'),'feed','A'),/one review prompt/);
 });

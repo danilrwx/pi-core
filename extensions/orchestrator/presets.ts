@@ -97,7 +97,7 @@ export async function choosePreset(ctx: ExtensionContext, args: string, builtins
   if (action !== create && !names.length) throw new Error('No custom presets. Use /agents new first.');
   const name = action === create ? (await ui.input('New preset name (lowercase, digits, _ or -)'))?.trim() : await ui.select(action, names);
   if (!name) return;
-  if (action === create && (!/^[a-z][a-z0-9_-]{0,47}$/.test(name) || ['usage','settings','status','model'].includes(name) || actions.has(name) || options.includes(name))) throw new Error('Invalid or already used preset name');
+  if (action === create && (!/^[a-z][a-z0-9_-]{0,47}$/.test(name) || ['mode','usage','settings','status','model'].includes(name) || actions.has(name) || options.includes(name))) throw new Error('Invalid or already used preset name');
   const raw = JSON.parse(original);
   if (action === remove) {
     if (!await ui.confirm(`Delete ${name}?`, preview(custom[name]))) return;

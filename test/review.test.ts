@@ -57,3 +57,15 @@ test('standalone glab output uses bare paths, real offsets and multiple hunks',(
   assert.deepEqual(report.unreviewed,['b/notes.md']);
   assert.equal(report.observations.length,1);
 });
+
+test('subscription cache reads remain visible but do not exhaust the delegation budget',()=>{
+  for(const [total,cache,charged] of [[942291,874852,67439],[1009832,889053,120779]]) {
+    const budget=tokenBudget(912000);
+    budget.charge(total,cache);
+    assert.equal(budget.report().used,charged);
+    assert.equal(budget.report().excludedCacheRead,cache);
+    assert.equal(budget.signal.aborted,false);
+    budget.charge(912000-charged);
+    assert.equal(budget.signal.aborted,true);
+  }
+});

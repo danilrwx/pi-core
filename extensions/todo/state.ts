@@ -1,7 +1,7 @@
-import { activityPath, FILE_LIMIT, HISTORY_LIMIT, type FlowProgress } from '../lib/flow-progress.ts';
+import { activityPath, validAgent, FILE_LIMIT, HISTORY_LIMIT, type FlowProgress } from '../lib/flow-progress.ts';
 export const STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
 export type TodoStatus = (typeof STATUSES)[number];
-export interface Todo { content: string; status: TodoStatus; activeForm?: string }
+export interface Todo { content: string; status: TodoStatus; activeForm?: string; blockedReason?: string }
 export interface TodoSnapshot { todos: Todo[]; updatedAt: string }
 export const MAX_TODOS = 50;
 const MAX_CONTENT = 500;
@@ -31,6 +31,10 @@ export function normalizeTodos(input: unknown): Todo[] {
     if (!STATUSES.includes(status as TodoStatus)) throw new Error(`Todo ${index + 1} has an invalid status`);
     const todo: Todo = { content: sanitizeText(item.content), status: status as TodoStatus };
     if (item.activeForm !== undefined) todo.activeForm = sanitizeText(item.activeForm, MAX_ACTIVE_FORM);
+    if (item.blockedReason !== undefined) {
+      if (status !== 'pending') throw new Error('Use pending for blocked work');
+      todo.blockedReason = sanitizeText(item.blockedReason, 240);
+    }
     return todo;
   });
 }
@@ -73,6 +77,7 @@ export function readProgress(value:unknown, session:string):FlowProgress|undefin
       const filesRead = Array.isArray(r.filesRead) ? r.filesRead.slice(-FILE_LIMIT).filter(activityPath) : undefined;
       const tokens = typeof r.tokens === 'number' && Number.isSafeInteger(r.tokens) && r.tokens >= 0 ? r.tokens : undefined;
       return {id:r.id, current:operation(r.current), history, filesRead, tokens, role:label(r.role,48), model:r.model ? label(r.model,80) : undefined, status:r.status, goal:r.goal ? label(r.goal,2000) : undefined,
+        agent:validAgent(r.agent) ? r.agent : undefined, reused:typeof r.reused === 'boolean' ? r.reused : undefined,
         summary:r.summary ? label(r.summary,4000) : undefined,
         dependsOn:r.dependsOn?.slice(0,delegate ? 15 : 8).map(id=>label(id,64)),started:r.started,ended:r.ended};
     });

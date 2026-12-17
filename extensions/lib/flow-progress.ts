@@ -4,13 +4,18 @@ export interface FlowCancel { session: string; started: number; id: string }
 export type Status = 'pending' | 'ready' | 'running' | 'completed' | 'blocked' | 'cancelled' | 'failed';
 export interface FlowRow {
   id: string; role: string; status: Status; goal?: string; model?: string; summary?: string; dependsOn?: string[];
-  started?: number; ended?: number; tokens?: number | null;
+  started?: number; ended?: number; tokens?: number | null; agent?: string; reused?: boolean;
   current?: { tool: string; path?: string }; history?: { tool: string; path?: string }[]; filesRead?: string[];
 }
 export type TaskInfo = Pick<FlowRow, 'goal'|'dependsOn'|'summary'>;
 export interface FlowProgress {
   session: string; plan: string; phase: string; started: number; ended?: number;
   rows: FlowRow[]; reason?: string; followup?: string; spending?: string;
+}
+
+export function validAgent(value:unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && value.trim() === value &&
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
 }
 
 export const HISTORY_LIMIT = 12;
@@ -66,6 +71,13 @@ export function trackFlow(session: string, plan: string, emit: (snapshot: FlowPr
       // A missing turn makes the cumulative total unknown, even if later turns report usage.
       const total = (row.tokens ?? 0) + delta;
       row.tokens = delta >= 0 && Number.isSafeInteger(total) ? total : null;
+      publish();
+    },
+    agent(taskId:string, agent:string, reused:boolean) {
+      const row = state.rows.find(r => r.id === taskId);
+      if (row?.status !== 'running' || state.ended !== undefined || !validAgent(agent) || typeof reused !== 'boolean') return;
+      row.agent = agent;
+      row.reused = reused;
       publish();
     },
     model(id:string, model:string) {

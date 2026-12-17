@@ -2,14 +2,15 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { exportSession, sumKnown } from './session.mjs';
 
-const fields = ['calls', 'tokens', 'seconds', 'billedUsd', 'estimatedUsd'];
+const activity = ['agents','distinctAgents','reused','repeatedReads','repeatedCommands','repeatedErrors','stalled'];
+const fields = ['calls', 'tokens', 'input', 'output', 'cacheRead', 'cacheWrite', 'seconds', 'billedUsd', 'estimatedUsd'];
 const key = s => typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(s);
 const unique = xs => Array.isArray(xs) && new Set(xs).size === xs.length;
-const ratio = (a,b) => b ? a / b : null;
+const ratio = (a,b) => b && a != null ? a / b : null;
 
 function metric(value, field) {
   if (value == null) return null;
-  if (!Number.isFinite(value) || value < 0 || (['calls','tokens','agents'].includes(field) && !Number.isSafeInteger(value))) {
+  if (!Number.isFinite(value) || value < 0 || (!['seconds','wallSeconds','billedUsd','estimatedUsd'].includes(field) && !Number.isSafeInteger(value))) {
     throw new Error(`Invalid ${field}`);
   }
   return value;
@@ -17,7 +18,7 @@ function metric(value, field) {
 
 function usage(group, child = false) {
   if (group != null && (typeof group !== 'object' || Array.isArray(group))) throw new Error('Invalid usage group');
-  const names = child ? ['agents', ...fields] : fields;
+  const names = child ? [...activity, ...fields] : fields;
   return Object.fromEntries(names.map(name => [name, metric(group?.[name], name)]));
 }
 
@@ -37,6 +38,7 @@ function score(truth, run) {
   }
   return {
     fixture:truth.id, tp:hits.size, fp, duplicates,
+    success:hits.size === truth.issues.length && fp === 0 && run.reviewedFiles.length === truth.files.length,
     missed:truth.issues.filter(i => !hits.has(i.id)).map(i => i.id),
     recall:ratio(hits.size, truth.issues.length),
     agentReview:run.agentReview == null ? null : Object.fromEntries(
@@ -56,13 +58,38 @@ function summarize(rows) {
   const tp = sum(r => r.tp), fp = sum(r => r.fp), missed = sum(r => r.missed.length);
   const parent = totals('parent'), child = totals('child');
   const combined = field => sumKnown([parent[field], child[field]]);
+  const successes = sum(r => Number(r.success));
+  const cacheRatio = side => ratio(side.cacheRead, sumKnown([side.input, side.cacheRead, side.cacheWrite]));
+  parent.cacheRatio = cacheRatio(parent);
+  child.cacheRatio = cacheRatio(child);
   return {
     runs:rows.length, tp, fp, missed, duplicates:sum(r => r.duplicates),
+    successes, successRate:successes / rows.length,
+    billedUsdPerSuccess:ratio(combined('billedUsd'), successes),
+    estimatedUsdPerSuccess:ratio(combined('estimatedUsd'), successes),
+    cacheRead:combined('cacheRead'), cacheWrite:combined('cacheWrite'),
+    cacheRatio:cacheRatio({input:combined('input'),cacheRead:combined('cacheRead'),cacheWrite:combined('cacheWrite')}),
     recall:ratio(tp, tp + missed), precision:ratio(tp, tp + fp),
     fileCoverage:ratio(sum(r => r.reviewed), sum(r => r.files)),
     wallSeconds:sum(r => r.wallSeconds), parent, child,
     tokens:combined('tokens'), billedUsd:combined('billedUsd'), estimatedUsd:combined('estimatedUsd'),
   };
+}
+
+// Other variants may be incomplete. Compare E and F on their own intersection.
+function reuseComparison(ids, variants) {
+  const fresh = variants.get('E'), reuse = variants.get('F');
+  const common = ids.filter(id => fresh?.has(id) && reuse?.has(id));
+  if (!common.length) return null;
+  const e = summarize(common.map(id => fresh.get(id)));
+  const f = summarize(common.map(id => reuse.get(id)));
+  const delta = (a,b,fields) => Object.fromEntries(fields.map(k => [k,
+    a[k] == null || b[k] == null ? null : b[k] - a[k]]));
+  return {common, fresh:e, reuse:f, reuseMinusFresh:{
+    ...delta(e,f,['successes','recall','fp','fileCoverage','tokens','wallSeconds','cacheRead','cacheWrite',
+      'cacheRatio','billedUsd','estimatedUsd','billedUsdPerSuccess','estimatedUsdPerSuccess']),
+    child:delta(e.child,f.child,activity),
+  }};
 }
 
 export function compare(fixtures, runs) {
@@ -85,7 +112,7 @@ export function compare(fixtures, runs) {
   }
   const ids = fixtures.map(f => f.id);
   const common = ids.filter(id => [...byVariant.values()].every(rows => rows.has(id)));
-  return {fixtures:ids, common, variants:Object.fromEntries([...byVariant].map(([name, rows]) => {
+  return {fixtures:ids, common, reuseVsFresh:reuseComparison(ids, byVariant), variants:Object.fromEntries([...byVariant].map(([name, rows]) => {
     const perFixture = ids.filter(id => rows.has(id)).map(id => rows.get(id));
     return [name, {
       missing:ids.filter(id => !rows.has(id)), runCoverage:rows.size / ids.length,

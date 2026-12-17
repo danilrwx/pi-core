@@ -19,10 +19,10 @@ test('automatic lint checks only successful writes and forces fixes off', async 
   process.env.PATH = `${cwd}:${before.PATH}`;
   writeFileSync(join(cwd,'go.mod'),'module demo\n');
   writeFileSync(join(cwd,'.golangci.yml'),'');
-  writeFileSync(join(cwd,'golangci-lint'),'#!/bin/sh\necho "$@" >> calls\n',{mode:0o700});
+  writeFileSync(join(cwd,'golangci-lint'),'#!/bin/sh\necho "$@" >> calls\n[ "$1" = run ] || exit 0\nif [ -f fail ]; then echo "bad.go:12: issue" >&2; exit 1; fi\necho "0 issues."\necho "gofumpt warning" >&2\n',{mode:0o700});
   const hooks = {}, ctx = {cwd,hasUI:false};
-  const commands = {};
-  lint({on:(name,fn)=>hooks[name]=fn,registerCommand:(name,cmd)=>commands[name]=cmd,sendMessage(){}});
+  const commands = {}, messages = [];
+  lint({on:(name,fn)=>hooks[name]=fn,registerCommand:(name,cmd)=>commands[name]=cmd,sendMessage(message, options){ messages.push({message, options}); }});
   assert.deepEqual(Object.keys(commands),['lint']);
   assert.deepEqual(commands.lint.getArgumentCompletions('').map(i=>i.value), ['status','on','off']);
   assert.deepEqual(commands.lint.getArgumentCompletions('off ').map(i=>i.value), ['off project','off global']);
@@ -31,4 +31,13 @@ test('automatic lint checks only successful writes and forces fixes off', async 
   await hooks.tool_result({toolName:'edit',input:{path:'bad/b.go'},isError:true},ctx);
   await hooks.agent_end({},ctx);
   assert.equal(readFileSync(join(cwd,'calls'),'utf8'),'--version\nrun --fix=false --timeout 5m ./ok\n');
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].options.triggerTurn,false);
+  assert.equal(messages[0].message.content,'Module: .\n0 issues.\n\ngofumpt warning');
+  writeFileSync(join(cwd,'fail'),'');
+  await hooks.tool_result({toolName:'edit',input:{path:'ok/a.go'}},ctx);
+  await hooks.agent_end({},ctx);
+  assert.equal(messages.length,2);
+  assert.equal(messages[1].options.triggerTurn,true);
+  assert.match(messages[1].message.content,/bad.go:12: issue/);
 });

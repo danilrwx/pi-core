@@ -831,7 +831,8 @@ test('chat review: real Pi delegates a completed diff without a plan, shell repl
     return response(JSON.stringify({status:'done',summary:messages.includes('Check logic')?'logic report':'coverage report'}));
   });
   await session.prompt('Review MR 969. Private parent note.');
-  assert.match(parent[0],/nontrivial MR/);
+  assert.match(parent[0],/Delegate independent review checks/);
+  assert.match(parent[0],/ask the same agent to clarify only\. Do not repeat work/);
   const result = session.messages.find(m => m.role === 'toolResult' && m.toolName === 'delegate');
   assert.equal(result?.details?.state,'completed',JSON.stringify(result));
   assert.equal(result.details.findings.length,3);
@@ -866,7 +867,8 @@ test('delegate refuses stale, failed and oversized attachments and unsafe graphs
     [call,{...result,content:[{type:'text',text:'a'.repeat(65537)}]}], [call,{...result,toolCallId:'other'}]]) {
     await assert.rejects(run(messages),/bash result/);
   }
-  await assert.rejects(run([],{...params,tasks:[task('W','worker',[],['parser'])]}),/write assignment/);
+  await assert.rejects(run([],{...params,tasks:[task('W','worker',[],['parser'])]}),/worktree HEAD only/);
+  await assert.rejects(run([],{context:'edit',tasks:[task('W','worker')]}),/write assignment/);
   await assert.rejects(run([],{...params,tasks:[task('A','reviewer',['A'])]}),/cycle/);
   await commands['agents'].handler('gpt',{...ctx,ui:{notify(){}}});
   await assert.rejects(run([call,result]),/subscription/);
@@ -1255,6 +1257,28 @@ test('SDK escalates one step on explicit skill gap with shared token accounting,
   assert.deepEqual(requests,['light','expert','light']);
 });
 
+test('subscription cache reads count in the panel, not the work limit; new calls get a fresh budget', async t=>{
+  const {cwd}=fixture(t),ctx=await context(cwd);
+  const tools:any={},frames:any[]=[];
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool,events:{emit:(_,frame)=>frames.push(frame)}});
+  let subscribed=false;
+  t.mock.method(ctx.modelRegistry,'isUsingOAuth',()=>subscribed);
+  t.mock.method(globalThis,'fetch',async ()=>{
+    const res=response(JSON.stringify({status:'done',summary:'checked'}));
+    const stream=(await res.text()).replace('"prompt_tokens":11','"prompt_tokens":33000')
+      .replace('"cached_tokens":4','"cached_tokens":32000').replace('"total_tokens":14','"total_tokens":33003');
+    return new Response(stream,{headers:res.headers});
+  });
+  const run=()=>tools.delegate.execute('id',{context:'Read',tasks:[{id:'one',role:'explorer',goal:'lookup'}]},undefined,undefined,ctx);
+  assert.equal((await run()).details.budget.exhausted,true);
+  subscribed=true;
+  const {details}=await run();
+  assert.equal(details.state,'completed',JSON.stringify(details));
+  assert.equal(details.budget.used,1003);
+  assert.equal(details.budget.excludedCacheRead,32000);
+  assert.equal(frames.at(-1).rows[0].tokens,33003);
+});
+
 test('reported token budget stops the next SDK turn even with tool turns left',async t=>{
   const {cwd}=fixture(t),ctx=await context(cwd);
   const tools:any={};
@@ -1267,5 +1291,290 @@ test('reported token budget stops the next SDK turn even with tool turns left',a
   assert.equal(details.state,'blocked');
   assert.equal(details.reason,'Team token budget reached');
   assert.equal(details.budget.exhausted,true);
+  assert.match(details.nextStep,/fresh budget/);
   assert.equal(fetch.mock.callCount(),1);
+});
+
+
+test('chat workers stage scoped edits for a dependent reviewer, then apply and run separately approved tests',async t=>{
+  const {cwd}=fixture(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}});
+  git('init','-q');
+  const app=join(cwd,'app.mjs'), check=join(cwd,'test/app.test.mjs');
+  writeFileSync(app,'export const answer = 0;\n');
+  git('add','app.mjs');
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','base');
+  const tools:any={},frames:any[]=[];
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool,events:{emit:(_,frame)=>frames.push(frame)}});
+  const ctx=await context(cwd);
+  const input={context:'Fix the answer',tasks:[{id:'W',role:'worker',goal:'Fix answer and add coverage',write:['app.mjs','test/app.test.mjs']},
+    {id:'R',role:'reviewer',goal:'Inspect staged files',dependsOn:['W']}],checks:['node --test test/app.test.mjs']};
+  const run=()=>tools.delegate.execute('first',input,undefined,undefined,ctx);
+  let calls=0, blocked=true, approved=false;
+  const approvals:string[]=[];
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const body=JSON.parse(String(init?.body)), names=body.tools.map(v=>v.function.name);
+    assert.equal(readFileSync(app,'utf8'),'export const answer = 0;\n');
+    assert.ok(!existsSync(check));
+    assert.ok(!names.includes('bash') && !names.includes('write') && !names.includes('codemode'));
+    if (names.includes('snapshot_write')) {
+      switch (calls++) {
+        case 0: return response(null,'snapshot_read',{path:'app.mjs'});
+        case 1: return response(null,'snapshot_edit',{path:'app.mjs',oldText:'= 0;',newText:'= 42;'});
+        case 2: return response(null,'snapshot_write',{path:'test/app.test.mjs',content:"import {answer} from '../app.mjs'; if(answer!==42) throw Error('incorrect');"});
+        default:return response(JSON.stringify({status:'done',summary:'answer changed'}));
+      }
+    }
+    assert.ok(!names.includes('snapshot_edit'));
+    if (calls++===4) return response(null,'snapshot_read',{path:'app.mjs'});
+    assert.match(JSON.stringify(body.messages),/export const answer = 42/);
+    return response(JSON.stringify({status:blocked?'needs_decision':'done',summary:'reviewed candidate'}));
+  });
+  await assert.rejects(run(),/interactive approval/);
+  Object.assign(ctx,{hasUI:true,ui:{notify(){},confirm:async(title:string,message:string)=>{
+    approvals.push(title);assert.match(message,/app.mjs/);return approved;
+  }}});
+  await assert.rejects(run(),/not approved/);
+  assert.equal(calls,0);
+  approved=true;
+  const blockedRun=await run();
+  assert.equal(blockedRun.details.state,'needs_decision',JSON.stringify(blockedRun.details));
+  assert.deepEqual(blockedRun.details.implementation.applied,[]);
+  assert.equal(blockedRun.details.resume,undefined);
+  assert.equal(readFileSync(app,'utf8'),'export const answer = 0;\n');
+  assert.ok(!existsSync(check));
+  blocked=false;calls=0;
+  const {details}=await run();
+  assert.equal(details.state,'completed',JSON.stringify(details));
+  assert.equal(calls,6);
+  assert.deepEqual(details.implementation.applied,input.tasks[0].write);
+  assert.equal(details.implementation.checks[0].ok,true);
+  assert.equal(readFileSync(app,'utf8'),'export const answer = 42;\n');
+  assert.equal(frames.at(-1).phase,'completed');
+  assert.equal(approvals.length,4);
+  assert.match(approvals.at(-1)!,/Run tests/);
+  await assert.rejects(run(),/Dirty|untracked/);
+});
+
+test('native delegation: no batch prompt for real edits, tester shell and read-only review; decisions return to parent',async t=>{
+  const {cwd}=fixture(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}});
+  git('init','-q');
+  git('add','AGENTS.md');
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','base');
+  const tools:any={};
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool,events:{emit(){}}});
+  const ctx=await context(cwd);
+  const input={context:'Check a local change',access:{},tasks:[
+    {id:'W',role:'worker',goal:'Write a script'},
+    {id:'T',role:'tester',goal:'Execute the script',dependsOn:['W']},
+    {id:'R',role:'reviewer',goal:'Inspect the live script',dependsOn:['T']},
+    {id:'E',role:'explorer',goal:'Check for missing information',brief:{acceptance:'Identify the missing environment'},dependsOn:['R']},
+    {id:'B',role:'tester',goal:'Do not run before a decision',dependsOn:['E']},
+    {id:'I',role:'explorer',goal:'Continue independently'},
+  ]};
+  const run=(args=input)=>tools.delegate.execute('live',args,undefined,undefined,ctx);
+  const seen:string[][]=[], messages:string[]=[];
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    seen.push(body.tools?.map(v=>v.function.name)??[]);
+    messages.push(JSON.stringify(body.messages));
+    switch(seen.length){
+      case 1:return response(null,'write',{path:'live.mjs',content:"console.log('ran local script')"});
+      case 3:return response(null,'bash',{command:'node live.mjs'});
+      case 5:return response(null,'read',{path:'live.mjs'});
+      case 7:return response(JSON.stringify({status:'needs_decision',summary:'No scope',required:'Confirm the target environment'}));
+      default:return response(JSON.stringify({status:'done',summary:'verified step '+seen.length}));
+    }
+  });
+  await assert.rejects(run(),/interactive session/);
+  let approvals=0;
+  Object.assign(ctx,{isProjectTrusted:()=>true,hasUI:true,mode:'tui',ui:{notify(){},confirm:async()=>{approvals++;return false;}}});
+  await assert.rejects(run({...input,checks:['go test ./a']}),/Native delegation/);
+  Object.assign(ctx.sessionManager,{getBranch:()=>[]});
+  await assert.rejects(run({...input,access:{infrastructure:'staging'}}),/No matching user instruction/);
+  assert.equal(seen.length,0);
+  const {details}=await run();
+  assert.equal(approvals,0);
+  assert.equal(details.state,'needs_decision',JSON.stringify({details,seen}));
+  assert.deepEqual(details.native.requests,[{id:'E',request:'Confirm the target environment'}]);
+  assert.equal(typeof details.resume,'string');
+  assert.equal(details.issues.find(i=>i.id==='B').status,'skipped');
+  assert.deepEqual(details.findings.map(f=>f.id),['W','T','R','I']);
+  assert.equal(seen.length,8);
+  assert.equal(readFileSync(join(cwd,'live.mjs'),'utf8'),"console.log('ran local script')");
+  assert.match(messages[3],/ran local script/);
+  assert.match(messages[5],/console.log/);
+  assert.match(messages[0],/PRIVATE CONTEXT/);
+  for(const tools of seen.slice(0,4)) for(const name of ['bash','write','edit','background_job','codemode']) assert.ok(tools.includes(name),name);
+  for(const tools of seen.slice(4)) assert.deepEqual([...tools].sort(),['find','grep','ls','read']);
+  for(const tools of seen) assert.ok(!tools.some(name=>['delegate','orchestrate','task'].includes(name)));
+  Object.assign(ctx.sessionManager,{getBranch:()=>[{type:'message',message:{role:'toolResult',toolName:'delegate',toolCallId:'live'}}]});
+  const decision={tasks:[],resume:details.resume,context:'Use the local fixture only'};
+  await assert.rejects(run({...decision,access:{publish:'push'}}),/Cannot add workers/);
+  await assert.rejects(run({...decision,paths:['app']}),/parent decision/);
+  const resumed=await run(decision);
+  assert.equal(resumed.details.state,'completed',JSON.stringify(resumed.details));
+  assert.equal(resumed.details.resume,undefined);
+  assert.equal(seen.length,10);
+  assert.equal(approvals,0);
+  assert.match(messages[8],/Use the local fixture only/);
+  assert.match(messages[8],/Identify the missing environment/);
+  assert.doesNotMatch(messages[9],/Identify the missing environment/);
+  assert.match(messages[8],/Confirm the target environment/);
+  assert.deepEqual(seen[8].sort(),['find','grep','ls','read']);
+  assert.ok(seen[9].includes('bash'));
+  await assert.rejects(run(decision),/expired delegation/);
+
+  const authorization='Publish the candidate and check it on the test stand';
+  Object.assign(ctx.sessionManager,{getBranch:()=>[{type:'message',message:{role:'user',content:authorization}}]});
+  const access={authorization,publish:'publish-scope-only',infrastructure:'stand-scope-only'};
+  const publisher={id:'P',role:'worker',goal:'Publish candidate',brief:{acceptance:'Return candidate SHA'}};
+  const tester={id:'T',role:'tester',goal:'Check migration',brief:{acceptance:'verify-stand-result',evidence:'report.txt'}};
+  const batch={context:'Independent acceptance',access,tasks:[publisher,tester]};
+  await assert.rejects(run({...batch,tasks:[publisher]}),/one tester/);
+  await assert.rejects(run(batch),/depend directly/);
+  assert.equal(messages.length,10);
+  const checked=await run({...batch,tasks:[publisher,{...tester,dependsOn:['P']}]});
+  assert.equal(checked.details.state,'completed');
+  assert.match(messages[10],/publish-scope-only/);
+  assert.match(messages[10],/Return candidate SHA/);
+  assert.doesNotMatch(messages[10],/stand-scope-only|verify-stand-result/);
+  assert.match(messages[11],/stand-scope-only/);
+  assert.match(messages[11],/verify-stand-result/);
+  assert.match(messages[11],/verified step 11/);
+  assert.match(messages[11],/Check the candidate revision independently/);
+  assert.doesNotMatch(messages[11],/publish-scope-only|Return candidate SHA/);
+});
+
+test('native reuse keeps Pi history and model, isolates jobs and charges only new turns',async t=>{
+  const {cwd}=fixture(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}});
+  git('init','-q');
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','base');
+  git('worktree','add','--detach','-q','other');
+  const tools:any={}, commands:any={}, usage:any[]=[], shutdown:Function[]=[], notes:string[]=[];
+  orchestrator({registerCommand:(name,c)=>commands[name]=c,registerTool:tool=>tools[tool.name]=tool,
+    on:(e,fn)=>{if(e==='session_shutdown')shutdown.push(fn);},events:{emit(){}},appendUsage:e=>usage.push(e)});
+  const ctx=await context(cwd);
+  const branch:any[]=[];
+  Object.assign(ctx.sessionManager,{getBranch:()=>branch});
+  Object.assign(ctx,{isProjectTrusted:()=>true,hasUI:true,mode:'tui',ui:{notify:(text:string)=>notes.push(text)}});
+  const messages:any[]=[];
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    messages.push(body);
+    if(messages.length===1)return response(null,'background_job',{action:'start',name:'previous',command:'true'});
+    if(messages.length===3)return response(null,'background_job',{action:'status'});
+    return response(JSON.stringify({status:'done',summary:'answer-'+messages.length,evidence:{checks:['check passed']}}));
+  });
+  const run=async (id:string,args:any)=>{
+    const result=await tools.delegate.execute(id,args,undefined,undefined,ctx);
+    branch.push({type:'message',message:{role:'toolResult',toolName:'delegate',toolCallId:id,isError:false}});
+    return result.details;
+  };
+  const worker={id:'a',role:'worker',goal:'Create local fixture alpha-171'};
+  const initial=await run('first',{context:'local',access:{},tasks:[worker]});
+  assert.equal(initial.state,'completed',JSON.stringify(initial));
+  const agent=initial.native.agents[0].agent;
+  assert.equal(initial.native.agents[0].reused,false);
+  assert.equal(initial.native.agents[0].state,'idle');
+  assert.deepEqual(initial.findings[0].evidence.checks,['check passed']);
+  const next={id:'b',agent,role:'worker',goal:'Review migration risks'};
+  const args={context:'delta only',access:{},tasks:[next]};
+  const anchor=branch.pop();
+  await assert.rejects(run('bad',args),/unavailable/);
+  branch.push(anchor);
+  for(const patch of [{role:'reviewer'},{worktree:'other'}]) await assert.rejects(run('bad',{...args,tasks:[{...next,...patch}]}),/scope changed/);
+  const authorization='Publish the feature branch';
+  branch.push({type:'message',message:{role:'user',content:authorization}});
+  await assert.rejects(run('bad',{...args,access:{publish:'push branch',authorization}}),/scope changed/);
+  assert.equal(messages.length,2);
+  const follow=await run('second',args);
+  assert.equal(follow.state,'completed',JSON.stringify(follow));
+  assert.equal(follow.native.agents[0].agent,agent);
+  assert.equal(follow.native.agents[0].reused,true);
+  assert.equal(follow.native.agents[0].tasks,2);
+  assert.equal(messages[2].model,messages[0].model);
+  assert.match(JSON.stringify(messages[2].messages),/alpha-171/);
+  assert.match(JSON.stringify(messages[2].messages),/answer-2/);
+  assert.match(JSON.stringify(messages[3].messages.at(-1)),/No jobs/);
+  assert.equal(usage.length,4);
+  assert.deepEqual(usage.map(e=>JSON.parse(e.note).reused),[false,false,true,true]);
+  assert.equal(new Set(usage.map(e=>JSON.parse(e.note).id)).size,2);
+  assert.equal(follow.budget.used,28);
+  await commands.agents.handler('sessions',ctx);
+  assert.ok(notes.at(-1)!.includes(agent));
+  assert.deepEqual((await run('close',{context:'done',tasks:[],close:[agent]})).closed,[agent]);
+  await assert.rejects(run('again',args),/unavailable/);
+  const fresh=await run('new',{context:'independent',access:{},tasks:[worker]});
+  assert.doesNotMatch(JSON.stringify(messages.at(-1).messages),/answer-2/);
+  for(const fn of shutdown)await fn({},ctx);
+  await assert.rejects(run('gone',{...args,tasks:[{...next,agent:fresh.native.agents[0].agent}]}),/unavailable/);
+});
+
+test('native delegation runs concurrent SDK writers in distinct registered worktrees and closes failed agents',async t=>{
+  const {cwd}=fixture(t);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}});
+  git('init','-q');
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','base');
+  git('worktree','add','--detach','-q','second');
+  const tools:any={};
+  orchestrator({registerCommand(){},registerTool:tool=>tools[tool.name]=tool,events:{emit(){}}});
+  const ctx=await context(cwd);
+  Object.assign(ctx.sessionManager,{getBranch:()=>[{type:'message',message:{role:'toolResult',toolName:'delegate',toolCallId:'pair'}}]});
+  Object.assign(ctx,{isProjectTrusted:()=>true,hasUI:true,mode:'tui',ui:{notify(){}}});
+  const run=(args:any)=>tools.delegate.execute('pair',args,undefined,undefined,ctx);
+  const arrived=new Set<string>();
+  const clarification:string[]=[];
+  const ready=Promise.withResolvers<void>();
+  const timer=setTimeout(()=>ready.resolve(),5000);
+  t.after(()=>clearTimeout(timer));
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    const messages=JSON.stringify(body.messages);
+    const latest=JSON.stringify(body.messages.at(-1));
+    if(latest.includes('report-prose')) return response('Already saved marker-473.');
+    if(latest.includes('clarify-report')) {
+      clarification.push(messages);
+      return response('```json\n{"status":"done","summary":"confirmed"}\n```');
+    }
+    if(latest.includes('fail-closed')) return Response.json({error:{message:'bad request'}},{status:400});
+    const content=messages.includes('write-one')?'one':'two';
+    if(body.messages.at(-1).role==='user'){
+      arrived.add(content);
+      if(arrived.size===2)ready.resolve();
+      await ready.promise;
+      if(arrived.size!==2)return response('serial');
+      return response(null,'write',{path:'shared.txt',content});
+    }
+    return response(JSON.stringify({status:'done',summary:'saved'}));
+  });
+  const {details}=await run({access:{},context:'write files',tasks:[{id:'one',role:'worker',goal:'write-one'},
+    {id:'two',role:'worker',goal:'write-two',worktree:'second'}]});
+  assert.equal(details.state,'completed',JSON.stringify(details));
+  assert.equal(readFileSync(join(cwd,'shared.txt'),'utf8'),'one');
+  assert.equal(readFileSync(join(cwd,'second/shared.txt'),'utf8'),'two');
+  const agent=details.native.agents.find(a=>a.task==='one').agent;
+  const follow=(goal:string)=>({context:'existing work',access:{},tasks:[{id:'follow',role:'worker',agent,goal}]});
+  const waiting=(await run(follow('report-prose'))).details;
+  assert.equal(waiting.issues[0].status,'blocked');
+  assert.match(waiting.issues[0].reason,/Unverified report.*marker-473/);
+  assert.equal(waiting.native.agents[0].agent,agent);
+  assert.equal(waiting.native.agents[0].format,'unverified');
+  assert.equal(waiting.native.agents[0].state,'waiting');
+  const clarified=(await run(follow('clarify-report without repeating work'))).details;
+  assert.equal(clarified.state,'completed',JSON.stringify(clarified));
+  assert.equal(clarified.native.agents[0].agent,agent);
+  assert.equal(clarified.native.agents[0].reused,true);
+  assert.equal(clarified.native.agents[0].state,'idle');
+  assert.equal(clarified.native.agents[0].format,'fenced');
+  assert.equal(clarification.length,1);
+  assert.match(clarification[0],/Already saved marker-473/);
+  assert.equal(readFileSync(join(cwd,'shared.txt'),'utf8'),'one');
+  const fail=follow('fail-closed');
+  const invalid=await run(fail);
+  assert.equal(invalid.details.issues[0].status,'failed');
+  assert.equal(invalid.details.native.agents[0].state,'closed');
+  await assert.rejects(run(fail),/unavailable/);
 });

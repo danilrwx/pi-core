@@ -1,0 +1,13 @@
+[
+  {
+    "id": "timetable",
+    "files": [
+      "clock.mjs",
+      "rooms.mjs",
+      "availability.mjs",
+      "timetable.mjs",
+      "timetable.test.mjs"
+    ],
+    "issues": []
+  }
+]

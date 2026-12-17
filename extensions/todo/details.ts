@@ -8,9 +8,17 @@ function operation(item: NonNullable<FlowRow['current']>) {
   return item.tool + (item.path ? ' ' + item.path : '');
 }
 
+function child(row: FlowRow) {
+  if (!row.agent && row.reused === undefined) return '';
+  const reuse = row.reused === undefined ? 'reuse unknown' : row.reused ? 'reused' : 'new';
+  return `${row.agent ?? 'unknown'} · ${reuse}`;
+}
+
 function rowDetails(row: FlowRow, flow: FlowProgress, now: number) {
   const seconds = row.started === undefined ? '' : ` · ${Math.max(0, Math.floor(((row.ended ?? flow.ended ?? now)-row.started)/1000))}s`;
   const lines = [`${row.id} · ${row.role} · ${row.status}${seconds}`];
+  const identity = child(row);
+  if (identity) lines.push('Child: '+identity);
   if (row.model) lines.push('Model: '+row.model);
   lines.push('Tokens: '+(row.tokens ?? 'unknown'));
   if (row.dependsOn?.length) lines.push('Depends on: '+row.dependsOn.join(', '));
@@ -23,24 +31,28 @@ function rowDetails(row: FlowRow, flow: FlowProgress, now: number) {
   return lines;
 }
 
-function overview(todos: Todo[], flow?: FlowProgress) {
+function overview(todos: Todo[], flow?: FlowProgress, activity?:string) {
   const totals = counts(todos);
   const sections: string[][] = [];
-  if (todos.length) sections.push([`Todos (${totals.completed}/${totals.total})`,
-    ...todos.map(t => `[${t.status}] ${t.content}${t.activeForm ? ` — ${t.activeForm}` : ''}`)]);
+  const open = totals.completed + totals.cancelled < totals.total;
+  const paused = activity && activity !== 'Running';
+  if (todos.length) sections.push([`Todos (${totals.completed}/${totals.total})`+(open && activity ? ' · '+activity : ''),
+    ...todos.map(t => `[${t.blockedReason ? "blocked" : paused && t.status==="in_progress" ? "paused" : t.status}] ${t.content}${t.blockedReason ? ` — ${t.blockedReason}` : ''}${!paused && t.activeForm ? ` — ${t.activeForm}` : ''}`)]);
   if (flow) {
-    sections.push([`Agents · ${flow.phase}`, ...[flow.followup ? 'Parent follow-up: '+flow.followup : undefined, flow.reason, flow.spending].filter((v): v is string => !!v)]);
+    const tracked = flow.rows.filter(r => r.reused !== undefined);
+    const reuse = tracked.length ? `Child sessions reused on ${tracked.filter(r => r.reused).length}/${tracked.length} tracked tasks` : undefined;
+    sections.push([`Agents · ${flow.phase}`, ...[flow.followup ? 'Parent follow-up: '+flow.followup : undefined, flow.reason, reuse, flow.spending].filter((v): v is string => !!v)]);
   }
   return sections;
 }
 
-export function taskDetails(todos: Todo[], flow?: FlowProgress, now = Date.now()) {
-  const sections = overview(todos, flow);
+export function taskDetails(todos: Todo[], flow?: FlowProgress, now = Date.now(), activity?:string) {
+  const sections = overview(todos, flow, activity);
   if (flow) for (const row of flow.rows) sections.push(rowDetails(row, flow, now));
   return sections;
 }
 
-export function showTasks(ctx: ExtensionContext, read: () => {todos: Todo[]; flow?: FlowProgress}, cancel: (target: FlowCancel) => void) {
+export function showTasks(ctx: ExtensionContext, read: () => {todos: Todo[]; flow?: FlowProgress; activity?:string}, cancel: (target: FlowCancel) => void) {
   return ctx.ui.custom<void>((tui, theme, _keys, done) => {
     let offset = 0, page = 1, limit = 0, starts: number[] = [];
     let selected: string | undefined, run: number | undefined, focused = false;
@@ -56,7 +68,7 @@ export function showTasks(ctx: ExtensionContext, read: () => {todos: Todo[]; flo
     }
     return {
       render(width: number) {
-        const {todos, flow} = read();
+        const {todos, flow, activity} = read();
         const rows = flow?.rows ?? [];
         if (run !== flow?.started || (selected !== undefined && !rows.some(row => row.id === selected))) {
           run = flow?.started;
@@ -79,12 +91,12 @@ export function showTasks(ctx: ExtensionContext, read: () => {todos: Todo[]; flo
           }
         }
         if (!focused) {
-          for (const group of overview(todos, flow)) section(group);
+          for (const group of overview(todos, flow, activity)) section(group);
           listStart = body.length;
           for (const row of rows) {
             const current = row.id === selected;
             const status = row.status === 'running' && row.current ? operation(row.current) : row.status;
-            const text = `${current ? '›' : ' '} ${row.id} · ${row.role} · ${status}`;
+            const text = [`${current ? '›' : ' '} ${row.id}`, row.role, status, child(row)].filter(Boolean).join(' · ');
             body.push(theme.fg(current ? 'accent' : 'muted', truncateToWidth(text, room, '…')));
           }
         }
