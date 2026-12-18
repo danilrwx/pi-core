@@ -1,4 +1,4 @@
-import { localSavings } from '../lib/local-savings.ts';
+import { localSavings, unfiltered } from '../lib/local-savings.ts';
 import { collectContext, contextText, renderContext } from "./context.ts";
 import { classifierStats } from "../lib/classifier-stats.ts";
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -117,10 +117,14 @@ export function renderClassifiers(rows: ReturnType<typeof classifierStats>, widt
 
 function savingsLines(session:string) {
   const rows = localSavings(session);
-  if (!rows.length) return [];
+  const missed = unfiltered(session);
   const total = rows.reduce((sum,row) => sum + row.bytes, 0);
-  return ['', 'Local filters · session in this process', total + ' UTF-8 bytes removed',
-    ...rows.map(r => '  ' + r.category + ' ×' + r.count + ': ' + r.bytes + ' B')];
+  const lines = (rows: {category:string; count:number; bytes:number}[]) =>
+    rows.map(r => '  ' + r.category + ' ×' + r.count + ': ' + r.bytes + ' B');
+  return [
+    ...(rows.length ? ['', 'Local filters · session in this process', total + ' UTF-8 bytes removed', ...lines(rows)] : []),
+    ...(missed.length ? ['', 'Unfiltered Bash · ≥4 KiB · session', ...lines(missed)] : []),
+  ];
 }
 
 export function renderUsage(data: UsageData, width: number, theme: ThemeLike, active: UsagePeriod | "jev" = "session"): string[] {

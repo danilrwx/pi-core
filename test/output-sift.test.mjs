@@ -9,7 +9,8 @@ const { siftPreview, siftPath } = await jiti.import('../extensions/output/sift.t
 const { default: filter } = await jiti.import('../extensions/output/filter.ts');
 const { originalStore } = await jiti.import('../extensions/output/originals.ts');
 const raw = JSON.stringify(Array.from({length:300},(_,i)=>({id:i,status:'ready'})))+'\n';
-const command = 'cat pods.json';
+// A non-tabular document exercises the fallback, not the local table filter.
+const command = 'cat pods.yaml';
 
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(),'pi-sift-'));
@@ -80,7 +81,7 @@ test('Sift: separate shadow gate, only direct complete successes, recovery and n
   assert.equal(JSON.parse(readFileSync(config)).sift,'on');
   const result=await hook(event,ctx);
   assert.match(result.content[0].text,/^encoded\n\[Original:/);
-  assert.equal(result.structuredContent,undefined);
+  assert.equal(result.structuredContent,event.structuredContent);
   const id=result.content[0].text.match(/output show ([\w-]+)/)[1];
   assert.equal(store.get(id,session).text,raw);
   for(const change of [{isError:true},{structuredContent:{...event.structuredContent,truncated:true}},

@@ -4,7 +4,7 @@
 
 **Keep the failure, skip the noise.** `pi-core` gives the [Pi coding agent](https://github.com/earendil-works/pi) shorter tool results, project memory and background jobs. One agent investigates, edits and tests. No second model is required.
 
-[Install](#install) · [Benchmarks](#benchmarks) · [Try it](#try-it) · [Commands](docs/reference.md#commands) · [Privacy](#what-leaves-your-machine)
+[Install](#install) · [Benchmarks](#benchmarks) · [Sift](#sift) · [Try it](#try-it) · [Commands](docs/reference.md#commands) · [Privacy](#what-leaves-your-machine)
 
 ## Install
 
@@ -43,7 +43,52 @@ In a separate test, both modes passed all eight scenarios on each model. In `onl
 
 We ran each scenario once per model and mode at low reasoning effort. The suite covered four Go fixes, code review, Kubernetes diagnosis from local files, unclear requirements and a 13-turn Git session. Totals include cached input and output. [All 32 sessions (CSV)](docs/codemode.csv)
 
+## Sift
+
+**Optional, off by default.** [Sift](https://github.com/ctxrs/sift) compresses repetitive JSON, YAML and patches locally. It never rewrites your shell command. A smaller result can still cost more if the model decodes it slowly or requests the original.
+
+```text
+Direct Bash result → built-in filters first
+                     └─ No match → Sift compact → restore and compare bytes
+                                                  ├─ Exact match and enough savings → compressed text + original ID
+                                                  └─ Otherwise → original text
+```
+
+Pi uses Sift only for complete, successful results from a single `cat` of a supported file or a simple `git diff`. The helper must save at least 256 tokens and 20% before the recovery notice. CodeMode, `read`, pipelines and failed commands bypass Sift.
+
+### Try Sift
+
+1. Download the [Sift release](https://github.com/ctxrs/sift/releases) for your platform. Verify the checksum and extract the executable. We tested version 0.4.0. Skip the shell hooks.
+2. From the directory with the extracted binary, run `install -Dm700 ./sift ~/.pi/agent/bin/sift` on Linux. For a custom Pi agent directory, use its `bin/sift` instead.
+3. Run `/output sift shadow` in Pi. Ask Pi to run `cat report.json` directly in Bash on a large, repetitive file. A qualifying preview shows token counts without changing the result.
+4. Review the counts. Run `/output sift on` in the same session to save the setting. Check `/output status` or disable Sift with `/output sift off`.
+
+### What Sift saved
+
+| Sample | Original tokens | Compressed tokens | Reduction |
+|---|---:|---:|---:|
+| Kubernetes PodList, JSON | 2,269 | 619 | 72.7% |
+| Kubernetes PodList, YAML | 2,383 | 579 | 75.7% |
+| Code review patch | 7,728 | 3,563 | 53.9% |
+
+These are Sift's `o200k_base` counts for the tool text alone, before the recovery notice. They do not measure session usage or billing.
+
+### Does a smaller result mean a smaller session?
+
+Not always. We asked each model to use Bash to read the same files with `cat`. The table shows **total session tokens**, including cached input and output. Each cell represents one run.
+
+| Model | PodList JSON, off → on | PodList YAML, off → on | Review patch, off → on |
+|---|---:|---:|---:|
+| DeepSeek V4.1 Flash (1214) | 7,504 → 11,968 | 7,741 → 12,454 | 76,476 → 27,387 |
+| Qwen4 35B A3B | 7,241 → 16,538 | 7,583 → 25,177 | 53,424 → 136,318 |
+
+Both models identified both unhealthy pods and all four regressions. Qwen4 requested the original PodLists despite the instruction to use only `cat`. DeepSeek used 6,076 reasoning tokens on the compressed JSON, up from 64. The models also took different steps during review, so compression alone cannot explain the totals.
+
+Start with Sift off. Compare complete sessions on your own tasks before you enable it. Use `/output show <id>` to inspect the original. The model can also request it with `output_read`. [Supported commands, limits and recovery](docs/reference.md#optional-sift-compression)
+
 ## Try it
+
+The default coding prompt borrows a rule from [Ponytail](https://github.com/DietrichGebert/ponytail): make the smallest complete change. Check callers, reuse existing code and keep validation, error handling and tests.
 
 Ask Pi to investigate a flaky test while the suite runs:
 
@@ -66,13 +111,18 @@ The seven core tools on Unix are `read`, `bash`, `edit`, `write`, `background_jo
 | When Pi encounters… | What changes | How to see more |
 |---|---|---|
 | A large source file | An unbounded read starts with a preview. | Ask for a line range or search with `rg -n`. |
-| A long test log | Summarize passing tests. Even when `go test -v` fails, collapse silent passes and keep the failures. | Use `/output show <id>` from the result. |
+| A repeated read in one turn | Pi reads the file again. If the full result is still in context, the model can receive a diff or an unchanged notice. | Request `offset=1`. |
+| Repeated JSON fields | A complete table keeps nested values and prints common fields once. | Add ` # raw` to the Bash command. |
+| Generated patches | `git diff # ranges` groups consecutive numbered files after an exact reconstruction check. | Run plain `git diff` to skip ranges. |
+| A long test log | Summarize passing tests and keep failures for `go test -v` and `go test -json`. | Use `/output show <id>` from the result. |
 | A repetitive log | A plain `cat file.log` can collapse runs of IDs. The preview keeps the first and last records and any gaps. | Use `/output off` before a run if you need every ID. |
 | A familiar project | Pi retrieves relevant Markdown notes. | Search with `/memory search` or reopen a session with `/resume`. |
 | A multi-step task | The checklist shows progress and why work paused. | Open `/tasks` or `/todos`. Press `Alt+T` to collapse it. |
 | An unexpected edit | Pi checks for changes since its last read and snapshots files before edits. | Inspect `/guards` and `/checkpoints list`. Restore with `/rewind`. |
 
-`/output sift shadow` previews optional [Sift compression](docs/reference.md#optional-sift-compression) for large JSON, YAML and patches. It is off by default.
+See [output filtering](docs/reference.md#output-filtering) for limits and recovery. `/usage` lists local savings and large unfiltered Bash results by command family.
+
+[Sift](#sift) can compress large JSON, YAML and patches when the built-in filters find no match.
 
 **CodeMode scripts see the original data.** If a script returns the exact text or JSON from one successful Bash call, pi-core can shorten the output before the model sees it. The local filters preserve JSON metadata and skip transformed results, mixed batches and errors. They make no extra model requests.
 

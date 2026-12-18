@@ -37,6 +37,7 @@ export default function solo(pi: ExtensionAPI) {
     o.customPrompt = [
       ...(only ? ['Use tools through codemode.'] : []),
       'You are a coding assistant. Honor explicit command and output requirements. Otherwise prefer read, locate exact symbols with rg -n -w before large reads and filter logs first. Verify changes. For simple outputs validate before writing; avoid redundant confirmation reads. Report concisely with paths.',
+      'Make the smallest complete change. Check affected callers. Prefer existing code or standard libraries over new dependencies. Preserve validation and error handling. Test nontrivial changes.',
       "For Pi harness changes, read the relevant installed Pi docs and examples first.",
       ...new Set([...rules, ...o.promptGuidelines]),
     ].join('\n');

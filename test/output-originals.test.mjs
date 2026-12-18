@@ -150,7 +150,7 @@ test('verbose Go failures: collapse only silent passing pairs; recover from the 
   assert.ok(text.includes(diagnostic+other));
   assert.match(text,/Command exited with code 1/);
   assert.equal(compact.isError,undefined);
-  assert.equal(compact.structuredContent,undefined);
+  assert.equal(compact.structuredContent,event.structuredContent);
   assert.equal(event.structuredContent.output,raw);
   const id = text.match(/\/output show ([\w-]+)/)[1];
   assert.equal(store.get(id,cwd).text,event.content[0].text);

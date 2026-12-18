@@ -1,4 +1,8 @@
 import { access, constants } from 'node:fs/promises';
+import { recordSavings, recordUnfiltered } from '../lib/local-savings.ts';
+import { repeatedReads } from './repeated.ts';
+import { goJson } from './go-json.ts';
+import { table, ranges } from './structured.ts';
 import { siftPath, siftPreview } from './sift.ts';
 import { logPreview, sourceDump, sourcePreview } from './bash-preview.ts';
 import { readPreview } from './read-preview.ts';
@@ -27,6 +31,8 @@ function providerReport(usage?: {input:number; output:number; cacheRead:number; 
 export default function outputFilter(pi: ExtensionAPI, originals = originalStore()) {
   const meter = outputMeter();
   const pending = bashReturns();
+  const repeated = repeatedReads(pi, (session,before,after) =>
+    recordSavings(session,'Repeated reads',Buffer.byteLength(before) - Buffer.byteLength(after)));
   let siftSample:string | object | undefined;
   pi.on('agent_start', () => { meter.reset(); pending.clear(); });
   pi.on('agent_end', () => { pending.clear(); });
@@ -86,6 +92,7 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
     if (event.toolName === "read" && !ctx.signal?.aborted) {
       const mode = featureConfig("output").mode;
       if (mode === "off" || mode === "shadow") return;
+      repeated(event,ctx);
       const page = readPreview(event);
       if (page && row && event.content[0].type === "text") reduction(row,event.content[0].text,page.structuredContent,'Read');
       return page;
@@ -98,31 +105,47 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
     const root = classifierConfig();
     const config = featureConfig('output',root);
     if (config.mode === 'off') return;
-    const failed = event.isError ? failedGoPreview(command,part.text) : undefined;
-    if (event.isError && !failed) return;
+    if (typeof command !== 'string' || /\s# raw\s*$/.test(command)) return;
+    const missed = () => {
+      if (!script && row) recordUnfiltered(row.session,command,Buffer.byteLength(before));
+    };
+    // Never pass unsupported event streams or structured documents through generic line filters.
+    const stream = command.startsWith('go test ') && command.split(' ').includes('-json');
+    const document = /^(?:cat (?:-- )?[\w./-]+\.json|kubectl get [\w./-]+(?: [\w./=-]+)* (?:-o json|--output=json))$/.test(command);
+    const patch = /^(?:git diff(?: --(?:cached|staged))?|cat (?:-- )?[\w./-]+\.(?:diff|patch)) # ranges$/.test(command);
+    const structured = stream || document || patch;
+    if (script && structured) return;
+    const events = stream && typeof data.output === 'string' ? goJson(command,data.output,!!event.isError) : undefined;
+    const failed = event.isError && !stream ? failedGoPreview(command,part.text) : undefined;
+    if (event.isError && !events && !failed) return missed();
+    const rows = document ? table(part.text) : undefined;
+    const blocks = patch ? ranges(part.text) : undefined;
     const status = shortStatus(command);
     const grouped = status ? groupStatus(part.text) : groupRg(command,part.text);
     const log = logPreview(command,part.text);
-    let page = failed ?? grouped ?? log ?? (sourceDump(command) && sourcePreview(part.text));
-    const plan = page ? undefined : candidate(part.text, command);
+    const summary = events && event.isError ? events+'\n\nCommand exited with code 1' : events;
+    let page = failed ?? summary ?? rows ?? blocks ?? grouped ?? log ?? (sourceDump(command) && sourcePreview(part.text));
+    const plan = page || structured ? undefined : candidate(part.text, command);
     const session = ctx.sessionManager?.getSessionId() ?? ctx;
     let sift: Awaited<ReturnType<typeof siftPreview>>;
     if (!plan && !page) {
-      if (script || !root?.sift || root.sift === 'off') return;
+      if (script || !root?.sift || root.sift === 'off') return missed();
       sift = await siftPreview(command,part.text,ctx.signal);
-      if (!sift || ctx.signal?.aborted || session !== (ctx.sessionManager?.getSessionId() ?? ctx) ||
+      if (!sift) return missed();
+      if (ctx.signal?.aborted || session !== (ctx.sessionManager?.getSessionId() ?? ctx) ||
           JSON.stringify(root) !== JSON.stringify(classifierConfig())) return;
       page = sift.output;
     }
     const local = !plan || plan.kindsPresent.every(kind => kind === 'duplicates' || kind === 'progress') ||
       (plan.kindsPresent.length === 1 && (plan.kindsPresent[0] === 'build' ||
         (plan.kindsPresent[0] === 'tests' && confirmedTests(command,part.text))));
-    if (!local && (script || config.mode === 'local')) return;
+    if (!local && (script || config.mode === 'local')) return missed();
     const render = (output:string) => json ? JSON.stringify({...data,output}) : output;
     const shadow = local ? config.mode === 'shadow' || (!!sift && root?.sift === 'shadow') : preview('output', config.mode);
+    const format = events ? 'Go JSON' : rows ? 'Tables' : blocks ? 'Ranges' : undefined;
     try {
       let compact: {output:string; summary:string} | undefined;
-      if (page) compact = {output:page, summary:sift ? 'Sift' : failed ? 'passing Go tests' : status ? 'repeated status directories' : grouped ? 'repeated search paths' : log ? 'log records' : 'source lines'};
+      if (page) compact = {output:page, summary:format ?? (sift ? 'Sift' : failed ? 'passing Go tests' : status ? 'repeated status directories' : grouped ? 'repeated search paths' : log ? 'log records' : 'source lines')};
       let key = 'local';
       if (!page && plan) {
         const approved = new Set<typeof plan.kindsPresent[number]>();
@@ -150,9 +173,10 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
           ctx.ui.notify('Sift preview: '+sift.before+' → '+sift.after+' o200k_base tokens before recovery notice. Output unchanged.', 'info');
           return;
         }
-        ctx.ui.notify(`${key}: ${compact ? `would omit ${compact.summary}` : 'would keep full output'}. Output unchanged.`, 'info');
+        if (format && compact) ctx.ui.notify(format + ' preview: ' + before.length + ' → ' + compact.output.length + ' characters before recovery notice. Output unchanged.', 'info');
+        else ctx.ui.notify(`${key}: ${compact ? `would omit ${compact.summary}` : 'would keep full output'}. Output unchanged.`, 'info');
       } else if (compact) {
-        const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash', !!failed);
+        const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash', !!event.isError);
         // Keep recovery model-only. The SDK excludes tools outside an explicit allowlist.
         const active = pi.getActiveTools?.();
         const defaults = pi.getSettings?.().defaultTools;
@@ -168,13 +192,13 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
         const output = render(previewText);
         if (row) {
           const kind = plan?.kindsPresent[0];
-          const category = script ? 'CodeMode' : !local ? undefined : sift ? 'Sift' : failed ? 'Tests' : status ? 'Git status' : grouped ? 'Search' : log ? 'Bash log' : page ? 'Bash source' :
-            kind === 'build' ? 'Build' : kind === 'tests' ? 'Tests' : 'Repeats/progress';
+          const category = script ? 'CodeMode' : !local ? undefined : format ?? (sift ? 'Sift' : failed ? 'Tests' : status ? 'Git status' : grouped ? 'Search' : log ? 'Bash log' : page ? 'Bash source' :
+            kind === 'build' ? 'Build' : kind === 'tests' ? 'Tests' : 'Repeats/progress');
           reduction(row,before,output,category);
         }
         if (!local) applied('output', {savedChars:part.text.length - output.length});
-        // Preserve the native status and structured data for failures and Sift.
-        if (failed || sift) return {content:[{type:'text' as const,text:output}]};
+        // Preserve the native status and structured data for failures and structured previews.
+        if (failed || sift || format) return {content:[{type:'text' as const,text:output}],structuredContent:data};
         if (script) return {content:[event.content[0],{type:'text' as const,text:output}]};
         return {content: [{type: 'text' as const, text: output}], structuredContent: {...data, output}};
       }

@@ -266,3 +266,21 @@ test("usage completes public views and opens the requested period", async t => {
     assert.match(text, /^Usage:/);
   }
 });
+
+test('session shows only aggregate local savings and fixed families for unfiltered Bash',async () => {
+  const {recordSavings,recordUnfiltered} = await jiti.import('../extensions/lib/local-savings.ts');
+  const currentSessionId = 'local-sample';
+  const current = data.summarize([point({})]);
+  recordSavings(currentSessionId,'Repeated reads',5120);
+  recordUnfiltered(currentSessionId,'kubectl get pods -n private',4096);
+  recordUnfiltered(currentSessionId,'kubectl get secret',8192);
+  recordUnfiltered(currentSessionId,'cat private',4095);
+  recordUnfiltered(currentSessionId,'unknown-private',5000);
+  const view = id => renderUsage({current,currentSessionId:id},110,theme).join('\n');
+  const text = view(currentSessionId);
+  assert.match(text,/Repeated reads ×1: 5120 B/);
+  assert.match(text,/kubectl get ×2: 12288 B/);
+  assert.match(text,/other ×1: 5000 B/);
+  assert.doesNotMatch(text,/private|secret|cat ×/);
+  assert.doesNotMatch(view('unrelated'),/Unfiltered Bash|Repeated reads/);
+});

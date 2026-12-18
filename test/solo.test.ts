@@ -64,6 +64,12 @@ test('compact prefix retains tool and extension rules and respects custom or hid
   run(o);
   assert.match(o.customPrompt!, /Honor explicit command/);
   assert.match(o.customPrompt!, /filter logs first/);
+  assert.doesNotMatch(o.customPrompt!, /Prefer codemode/);
+  const hybrid = {...structuredClone(options), selectedTools:[...options.selectedTools,'codemode'],customPrompt:undefined as string|undefined};
+  run(hybrid);
+  assert.equal(hybrid.customPrompt, o.customPrompt);
+  assert.ok(hybrid.selectedTools.includes('codemode'));
+  assert.match(o.customPrompt!, /smallest complete change.*affected callers.*standard libraries.*validation and error handling.*Test nontrivial changes/);
   assert.match(o.customPrompt!, /Verify changes.*validate before writing; avoid redundant confirmation reads/);
   assert.match(o.customPrompt!, /Keep read rule\nKeep extra rule\nKeep global rule/);
   assert.doesNotMatch(o.customPrompt!, /instead of cat/);
