@@ -17,7 +17,9 @@ export default function solo(pi: ExtensionAPI) {
     if (ctx.mode === 'tui') systemPromptOptions.selectedTools = direct(systemPromptOptions.selectedTools);
     const o = systemPromptOptions;
     // Only compact the stock prompt with all four core tools declared.
-    if (o.customPrompt !== undefined || o.forceSystemPrompt !== undefined || o.hiddenTools?.length ||
+    const only = o.selectedTools.includes('codemode') && ['read','bash','edit','write'].every(name => o.hiddenTools?.includes(name)) &&
+      pi.getSettings?.().codemode?.mode === 'only';
+    if (o.customPrompt !== undefined || o.forceSystemPrompt !== undefined || (o.hiddenTools?.length && !only) ||
         !['read','bash','edit','write'].every(name => o.selectedTools.includes(name))) return;
     // Only change the rendered section, not the SDK registry or command list.
     if (o.sections.skills === undefined && o.skills?.length) {
@@ -28,9 +30,12 @@ export default function solo(pi: ExtensionAPI) {
         ...rows,
       ].join('\n');
     }
-    const rules = o.selectedTools.flatMap(name => (o.toolGuidelines[name] ?? []).filter(rule =>
+    // In Only, Pi lists hidden tools with their guidelines in the CodeMode section.
+    const declared = only ? o.selectedTools.filter(name => !o.hiddenTools?.includes(name)) : o.selectedTools;
+    const rules = declared.flatMap(name => (o.toolGuidelines[name] ?? []).filter(rule =>
       name !== 'read' || rule !== 'Use read to examine files instead of cat or sed.'));
     o.customPrompt = [
+      ...(only ? ['Use tools through codemode.'] : []),
       'You are a coding assistant. Honor explicit command and output requirements. Otherwise prefer read, locate exact symbols with rg -n -w before large reads and filter logs first. Verify changes. For simple outputs validate before writing; avoid redundant confirmation reads. Report concisely with paths.',
       "For Pi harness changes, read the relevant installed Pi docs and examples first.",
       ...new Set([...rules, ...o.promptGuidelines]),

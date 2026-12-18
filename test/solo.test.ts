@@ -118,3 +118,24 @@ test('catalog preserves every visible field and order without changing skill dis
   for (const override of [{skills:[]},{skills:[manual]},{customPrompt:'other'},{forceSystemPrompt:'fixed'},
     {selectedTools:['bash']},{hiddenTools:['read']}]) assert.equal(run(override).skills,undefined);
 });
+
+test('Only shortens stock declarations in our developer prompt, never history or custom prompts', () => {
+  const hooks = new Map<string,Function>();
+  solo({on(name:string,fn:Function){hooks.set(name,fn);},getSettings:()=>({codemode:{mode:'only'}})} as unknown as ExtensionAPI);
+  const hiddenTools = ['read','bash','edit','write'];
+  const options = {selectedTools:[...hiddenTools,'codemode'],hiddenTools,sections:{memory:'note'},
+    toolGuidelines:{codemode:['Batch calls'],bash:['Keep rule']},promptGuidelines:['Keep this'],customPrompt:undefined as string|undefined};
+  hooks.get('before_agent_start')!({systemPromptOptions:options},{mode:'print'});
+  assert.match(options.customPrompt!,/Batch calls\nKeep this/);
+  const section = ['<codemode>','### \x60bash\x60','Execute a bash command in the current working directory. More.',
+    '- Keep rule','codemode tool declaration:','\x60\x60\x60ts','declare const tools: { bash(args: {',
+    '  // description','  command: string;','}): Promise<string>; };','\x60\x60\x60','### \x60other\x60','Custom description','</codemode>'].join('\n');
+  const group = {role:'developer',type:'additional_tools',tools:[]};
+  const prompt = {role:'developer',content:options.customPrompt+'\n'+section};
+  const result = compactBuiltins({input:[group,prompt,prompt]})!;
+  assert.equal(result.input[1].content.split('Keep rule').length,2);
+  assert.match(result.input[1].content,/Run Bash.*Keep rule.*command: string;.*Custom description/s);
+  assert.doesNotMatch(result.input[1].content,/\/\/ description/);
+  assert.equal(result.input[2],prompt);
+  assert.equal(compactBuiltins({input:[group,{role:'developer',content:section}]}),undefined);
+});

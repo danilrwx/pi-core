@@ -95,3 +95,21 @@ test('originals: bound pages by bytes, handle long Unicode lines, reject foreign
   shutdown();
   assert.equal(store.get(fresh,'one'),undefined);
 });
+
+test('CodeMode log recovery requires a visible parent and both active tools', async t => {
+  const store = originalStore();
+  t.after(()=>store.clear());
+  let reader, active = ['bash','codemode','output_read'];
+  installOriginals({registerTool:def=>{reader=def;},getActiveTools:()=>active,on(){}},store);
+  const id = store.save('one','parent','first\nsecond','codemode');
+  const result = message('parent',[{type:'text',text:'/output show '+id}]);
+  const ctx = {sessionManager:{getSessionId:()=> 'one',buildSessionProjection:()=>({messages:[result]})}};
+  const read = () => reader.execute('page',{id,start:2},undefined,undefined,ctx);
+  await assert.rejects(read(),/unavailable/);
+  result.toolName = 'codemode';
+  assert.equal((await read()).content[0].text,'2: second');
+  for (const disabled of ['bash','codemode']) {
+    active = ['bash','codemode','output_read'].filter(name=>name!==disabled);
+    await assert.rejects(read(),/unavailable/);
+  }
+});

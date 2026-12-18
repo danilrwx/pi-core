@@ -61,6 +61,7 @@ test("both cache views distinguish measured drops from possible changes and do n
   const text = await h.report();
   assert.equal(await h.report("usage"), text);
   assert.match(text, /45% cached \(measured\).*1 cold/);
+  assert.ok(text.includes("Input tokens (2/2 turns): new 5400 · cache read 4500 · cache write 100"));
   assert.match(text, /Changed: prefix, tools, settings, model/);
   assert.match(text, /possible causes only.*expiry is unknown/);
   assert.doesNotMatch(JSON.stringify([h.notices, inspectPrefix(payload)]), /PRIVATE/);
@@ -94,6 +95,7 @@ test("absent or invalid cache counters are unknown, not zero or cold; bad shapes
   assert.doesNotMatch(text, /%|NaN|COLD|PRIVATE/);
   h.end(warm); h.end(undefined);
   assert.match(await h.report(), /90% cached/);
+  assert.ok((await h.report()).includes("Input tokens (2/8 turns): new 400 · cache read 4500 · cache write 100"));
   h.end(cold); h.end(warm); h.end(cold, { stopReason: "aborted" });
   assert.equal(h.notices.filter(n => n.level === "warning").length, 0);
 });

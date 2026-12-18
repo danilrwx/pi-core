@@ -7,6 +7,9 @@ interface Turn {
   index: number;
   output?: number;
   prompt?: number;
+  input?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
   hit?: number;
   cost?: number;
   cold: boolean;
@@ -41,18 +44,23 @@ function pad(value: string, width: number, right = true): string {
 }
 export function formatCacheReport(turns: Turn[]): string {
   if (!turns.length) return "No turns recorded in this session yet.";
-  let cost = 0, unknownCosts = 0, prompt = 0, weighted = 0, cold = 0;
+  let cost = 0, unknownCosts = 0, prompt = 0, cold = 0;
+  let measured = 0, input = 0, reads = 0, writes = 0;
   for (const turn of turns) {
     if (turn.cost === undefined) unknownCosts++;
     else cost += turn.cost;
-    if (turn.hit !== undefined && turn.prompt !== undefined) {
+    if (turn.prompt !== undefined && turn.input !== undefined && turn.cacheRead !== undefined && turn.cacheWrite !== undefined) {
+      measured++;
+      input += turn.input;
+      reads += turn.cacheRead;
+      writes += turn.cacheWrite;
       prompt += turn.prompt;
-      weighted += turn.hit * turn.prompt;
     }
     if (turn.cold) cold++;
   }
   const lines = [
-    `Cache · ${turns.length} turns · ${formatCost({ cost, unknownCosts })} · ${prompt ? pct(weighted / prompt) + " cached (measured)" : "cache hit unknown"} · ${cold} cold`,
+    `Cache · ${turns.length} turns · ${formatCost({ cost, unknownCosts })} · ${prompt ? pct(reads / prompt) + " cached (measured)" : "cache hit unknown"} · ${cold} cold`,
+    `Input tokens (${measured}/${turns.length} turns): ` + (measured ? `new ${input} · cache read ${reads} · cache write ${writes}` : "unknown"),
     "",
     `${pad("TURN", 4)}  ${pad("PROMPT", 8)}  ${pad("HIT", 14, false)}  ${pad("COST", 8)}  ${pad("OUT", 7)}`,
     "─".repeat(52),
@@ -121,7 +129,7 @@ export default function cacheGuard(pi: ExtensionAPI) {
     state.previous = pending?.current;
     state.model = model;
     history.push({
-      index: (previous?.index ?? 0) + 1, output: count(usage?.output), prompt, hit,
+      index: (previous?.index ?? 0) + 1, output: count(usage?.output), input, cacheRead, cacheWrite, prompt, hit,
       cost: costOf(usage), cold, aborted, diagnostic,
     });
     if (history.length > MAX_TURNS) history.splice(0, history.length - MAX_TURNS);

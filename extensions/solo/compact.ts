@@ -7,6 +7,18 @@ const builtins = new Map([
   ['write', ['Write content to a file.', 'Create or overwrite file, creating parents.']],
 ]);
 
+// Only compact Pi's built-in declaration blocks, not guidelines or extension tools.
+export function compactDeclarations(section:string) {
+  return section.split(/(?=^### \x60)/m).map(block => {
+    const name = /^### \x60(\w+)\x60\n/.exec(block)?.[1];
+    const spec = name && builtins.get(name);
+    if (!spec || !block.startsWith('### \x60'+name+'\x60\n'+spec[0])) return block;
+    return block.replace(/^([^\n]+\n)[^\n]+/, '$1'+spec[1]).replace(
+      /codemode tool declaration:\n\x60{3}ts\n(declare const tools: [\s\S]*?)\n\x60{3}/,
+      (_, signature:string) => signature.replace(/^ +\/\/[^\n]*\n/gm,'').replace(/\n */g,' '));
+  }).join('');
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -49,5 +61,13 @@ export function compactBuiltins(payload: unknown) {
     changed = true;
     return { ...tool, description: spec[1], parameters: withoutHints(tool.parameters) };
   });
+  // The CLI adds its CodeMode section after our before_agent_start hook.
+  const [, prompt, ...rest] = payload.input;
+  if (record(prompt) && prompt.role === 'developer' && typeof prompt.content === 'string' &&
+      prompt.content.startsWith('Use tools through codemode.\nYou are a coding assistant.')) {
+    const content = prompt.content.replace(/<codemode>\n([\s\S]*?)\n<\/codemode>/, (_, section:string) =>
+      '<codemode>\n'+compactDeclarations(section)+'\n</codemode>');
+    if (content !== prompt.content) return {...payload,input:[{...group,tools},{...prompt,content},...rest]};
+  }
   if (changed) return { ...payload, input: [{ ...group, tools }, ...payload.input.slice(1)] };
 }

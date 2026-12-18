@@ -1,5 +1,5 @@
 // Output and usage run in separate extension loaders. Share counters only, never text or paths.
-export type Category = 'Read' | 'Bash source' | 'Search' | 'Git status' | 'Build' | 'Tests' | 'Repeats/progress';
+export type Category = 'Read' | 'Bash source' | 'Bash log' | 'CodeMode' | 'Search' | 'Git status' | 'Build' | 'Tests' | 'Repeats/progress';
 type Totals = { count:number; bytes:number };
 const key = Symbol.for('pi-core.local-savings.v1');
 const sessions = ((globalThis as typeof globalThis & {[key]?:Map<string,Map<Category,Totals>>})[key] ??= new Map());

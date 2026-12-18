@@ -35,7 +35,7 @@ export function outputMeter() {
     if (jev) summary.push('Jev output (process): ' + jev.calls + ' calls · ' + jev.errors + ' errors · cost ' + (jev.cost === undefined ? 'unknown' : '$' + jev.cost.toFixed(6)));
     for (const [name,r] of rows) summary.push(name + ' ×' + r.calls + ': ' + r.raw + ' → ' + r.sent +
       (r.repeated ? ' · repeat (shadow) ' + r.repeated : '') + (r.overlap ? ' · line overlap (shadow) ' + r.overlap : '') +
-      (r.preview ? ' · Bash preview −' + r.preview : '') + (r.grouped ? ' · grep preview −' + r.grouped : ''));
+      (r.preview ? ' · preview −' + r.preview : '') + (r.grouped ? ' · grep preview −' + r.grouped : ''));
     return summary.join('\n');
   }
   // Hashes are local to one extension instance and one agent turn. Never use a
@@ -141,10 +141,44 @@ export function filterMatches(event:ToolResultEvent, row:Row | undefined) {
   return {content:[{type:'text' as const,text:output}]};
 }
 
-export function completeBash(event:ToolResultEvent) {
+function completeBash(event:ToolResultEvent) {
   const part = event.content[0], data = event.structuredContent;
-  if (event.toolName !== 'bash' || event.parentToolCallId !== undefined || event.isError || event.content.length !== 1 ||
+  if (event.toolName !== 'bash' || event.isError || event.content.length !== 1 ||
       part.type !== 'text' || part.text.length < 512 || part.text.length > 128 * 1024 || !data || typeof data !== 'object' ||
       Array.isArray(data) || !('exit_code' in data) || data.exit_code !== 0 || data.truncated !== false || data.output !== part.text) return;
   return {part,data};
+}
+
+// Nested calls are observations only. Accept an outer script result only when
+// it exactly reproduces one complete Bash output or its SDK JSON envelope.
+export function bashReturns() {
+  type Complete = NonNullable<ReturnType<typeof completeBash>>;
+  const pending = new Map<string,{session:string; id:string; command:string; bash:Complete}>();
+  function match(event:ToolResultEvent, session?:string) {
+    const bash = completeBash(event);
+    if (event.parentToolCallId !== undefined) {
+      const command = event.input?.command;
+      if (bash && session && typeof command === 'string' && pending.size < 12 && featureConfig('output').mode !== 'off') {
+        pending.set(event.parentToolCallId,{session,id:event.toolCallId,command,bash});
+      }
+      return;
+    }
+    if (bash) return {...bash,command:event.input?.command,script:false,json:false,before:bash.part.text};
+    if (event.toolName !== 'codemode') return;
+    const saved = pending.get(event.toolCallId);
+    pending.delete(event.toolCallId);
+    const [header,body] = event.content;
+    const details = event.details as {fullOutputPath?:string; calls?:{id:string;name:string;status:string}[]} | undefined;
+    const call = details?.calls?.length === 1 ? details.calls[0] : undefined;
+    if (!saved || saved.session !== session || event.isError || details?.fullOutputPath || event.structuredContent !== undefined ||
+        call?.id !== saved.id || call.name !== 'bash' || call.status !== 'ok' || event.content.length !== 2 ||
+        header.type !== 'text' || !header.text.startsWith('Script completed\n') || body.type !== 'text') return;
+    const json = body.text !== saved.bash.part.text;
+    if (json) {
+      try { if (body.text !== JSON.stringify(saved.bash.data)) return; }
+      catch { return; } // A third-party wrapper can supply non-JSON metadata.
+    }
+    return {...saved.bash,command:saved.command,script:true,json,before:body.text};
+  }
+  return {match,clear:() => pending.clear()};
 }

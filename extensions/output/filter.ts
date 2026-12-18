@@ -1,4 +1,4 @@
-import { sourceDump, sourcePreview } from './bash-preview.ts';
+import { logPreview, sourceDump, sourcePreview } from './bash-preview.ts';
 import { readPreview } from './read-preview.ts';
 import { originalStore } from './originals.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
@@ -7,7 +7,7 @@ import { applied, hasSample, resetSample } from '../lib/classifier-stats.ts';
 import { preview, policyKey, featureConfig, setFeatureMode } from '../lib/classifier-config.ts';
 
 import { completeFirstWords } from '../lib/complete.ts';
-import { completeBash, groupRg, filterMatches, outputMeter, reduction } from './meter.ts';
+import { bashReturns, groupRg, filterMatches, outputMeter, reduction } from './meter.ts';
 import { candidate, confirmedTests, groupStatus, shortStatus } from './compact.ts';
 
 function providerReport(usage?: {input:number; output:number; cacheRead:number; cacheWrite:number; cost?:{total:number}}) {
@@ -24,7 +24,9 @@ function providerReport(usage?: {input:number; output:number; cacheRead:number; 
 
 export default function outputFilter(pi: ExtensionAPI, originals = originalStore()) {
   const meter = outputMeter();
-  pi.on('agent_start', meter.reset);
+  const pending = bashReturns();
+  pi.on('agent_start', () => { meter.reset(); pending.clear(); });
+  pi.on('agent_end', () => { pending.clear(); });
   pi.registerCommand('output', {
     description: 'Filter repetitive Bash output, inspect Token Saver statistics or show an original result.',
     getArgumentCompletions: prefix => completeFirstWords(prefix, ['local', 'auto', 'on', 'off', 'shadow', 'status', 'show'], {
@@ -70,25 +72,28 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
       return page;
     }
     if (event.toolName === 'grep' && !ctx.signal?.aborted) return filterMatches(event,row);
-    const bash = completeBash(event);
-    if (!bash || ctx.signal?.aborted) return;
-    const {part,data} = bash;
+    if (ctx.signal?.aborted) return;
+    const bash = pending.match(event,ctx.sessionManager?.getSessionId());
+    if (!bash) return;
+    const {part,data,command,script,json,before} = bash;
     const config = featureConfig('output');
     if (config.mode === 'off') return;
-    const status = shortStatus(event.input?.command);
-    const grouped = status ? groupStatus(part.text) : groupRg(event.input?.command,part.text);
-    const page = grouped ?? (sourceDump(event.input?.command) && sourcePreview(part.text));
-    const plan = page ? undefined : candidate(part.text, event.input?.command);
+    const status = shortStatus(command);
+    const grouped = status ? groupStatus(part.text) : groupRg(command,part.text);
+    const log = logPreview(command,part.text);
+    const page = grouped ?? log ?? (sourceDump(command) && sourcePreview(part.text));
+    const plan = page ? undefined : candidate(part.text, command);
     if (!plan && !page) return;
     const local = !plan || plan.kindsPresent.every(kind => kind === 'duplicates' || kind === 'progress') ||
       (plan.kindsPresent.length === 1 && (plan.kindsPresent[0] === 'build' ||
-        (plan.kindsPresent[0] === 'tests' && confirmedTests(event.input?.command,part.text))));
-    if (!local && config.mode === 'local') return;
+        (plan.kindsPresent[0] === 'tests' && confirmedTests(command,part.text))));
+    if (!local && (script || config.mode === 'local')) return;
+    const render = (output:string) => json ? JSON.stringify({...data,output}) : output;
     const shadow = local ? config.mode === 'shadow' : preview('output', config.mode);
     const session = ctx.sessionManager?.getSessionId() ?? ctx;
     try {
       let compact: {output:string; summary:string} | undefined;
-      if (page) compact = {output:page, summary:status ? 'repeated status directories' : grouped ? 'repeated search paths' : 'source lines'};
+      if (page) compact = {output:page, summary:status ? 'repeated status directories' : grouped ? 'repeated search paths' : log ? 'log records' : 'source lines'};
       let key = 'local';
       if (!page && plan) {
         const approved = new Set<typeof plan.kindsPresent[number]>();
@@ -110,10 +115,10 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
         compact = plan.render(approved);
       }
       if (shadow) {
-        if (row && compact) row.preview += Buffer.byteLength(part.text) - Buffer.byteLength(compact.output);
+        if (row && compact) row.preview += Buffer.byteLength(before) - Buffer.byteLength(render(compact.output));
         ctx.ui.notify(`${key}: ${compact ? `would omit ${compact.summary}` : 'would keep full output'}. Output unchanged.`, 'info');
       } else if (compact) {
-        const id = originals.save(session, event.toolCallId, part.text);
+        const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash');
         // Keep recovery model-only. The SDK excludes tools outside an explicit allowlist.
         const active = pi.getActiveTools?.();
         const defaults = pi.getSettings?.().defaultTools;
@@ -125,14 +130,16 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
           pi.setActiveTools([...active, "output_read"]);
         }
         const reader = pi.getActiveTools?.().includes('output_read') ? ' or output_read by ID' : '';
-        const output = `${compact.output}\n[Original: /output show ${id}${reader} (last 12, 30 min)]`;
+        const previewText = `${compact.output}\n[Original: /output show ${id}${reader} (last 12, 30 min)]`;
+        const output = render(previewText);
         if (row) {
           const kind = plan?.kindsPresent[0];
-          const category = !local ? undefined : status ? 'Git status' : grouped ? 'Search' : page ? 'Bash source' :
+          const category = script ? 'CodeMode' : !local ? undefined : status ? 'Git status' : grouped ? 'Search' : log ? 'Bash log' : page ? 'Bash source' :
             kind === 'build' ? 'Build' : kind === 'tests' ? 'Tests' : 'Repeats/progress';
-          reduction(row,part.text,output,category);
+          reduction(row,before,output,category);
         }
         if (!local) applied('output', {savedChars:part.text.length - output.length});
+        if (script) return {content:[event.content[0],{type:'text' as const,text:output}]};
         return {content: [{type: 'text' as const, text: output}], structuredContent: {...data, output}};
       }
     } catch { /* Classification must never turn a successful command into a failure. */ }
