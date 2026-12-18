@@ -66,11 +66,13 @@ The seven core tools on Unix are `read`, `bash`, `edit`, `write`, `background_jo
 | When Pi encounters… | What changes | How to see more |
 |---|---|---|
 | A large source file | An unbounded read starts with a preview. | Ask for a line range or search with `rg -n`. |
-| A long test log | Recognized passing runs collapse to endpoints and counts. Failed commands bypass this filter. | Use `/output show <id>` from the result. |
+| A long test log | Summarize passing tests. Even when `go test -v` fails, collapse silent passes and keep the failures. | Use `/output show <id>` from the result. |
 | A repetitive log | A plain `cat file.log` can collapse runs of IDs. The preview keeps the first and last records and any gaps. | Use `/output off` before a run if you need every ID. |
 | A familiar project | Pi retrieves relevant Markdown notes. | Search with `/memory search` or reopen a session with `/resume`. |
 | A multi-step task | The checklist shows progress and why work paused. | Open `/tasks` or `/todos`. Press `Alt+T` to collapse it. |
 | An unexpected edit | Pi checks for changes since its last read and snapshots files before edits. | Inspect `/guards` and `/checkpoints list`. Restore with `/rewind`. |
+
+`/output sift shadow` previews optional [Sift compression](docs/reference.md#optional-sift-compression) for large JSON, YAML and patches. It is off by default.
 
 **CodeMode scripts see the original data.** If a script returns the exact text or JSON from one successful Bash call, pi-core can shorten the output before the model sees it. The local filters preserve JSON metadata and skip transformed results, mixed batches and errors. They make no extra model requests.
 

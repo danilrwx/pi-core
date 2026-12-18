@@ -113,3 +113,56 @@ test('CodeMode log recovery requires a visible parent and both active tools', as
     await assert.rejects(read(),/unavailable/);
   }
 });
+
+test('verbose Go failures: collapse only silent passing pairs; recover from the visible error', async t => {
+  const cwd = mkdtempSync(join(tmpdir(),'pi-go-output-'));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = cwd;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(cwd,{recursive:true,force:true});
+  });
+  const configure = output => writeFileSync(join(cwd,'classifier.json'),JSON.stringify({order:['demo'],features:{output}}));
+  configure('local');
+  const hooks = {}, messages = [];
+  let reader;
+  const store = originalStore();
+  t.after(()=>store.clear());
+  const api = {on:(name,fn)=>{hooks[name]=fn;}, registerCommand(){}, registerTool:tool=>{reader=tool;},
+    getActiveTools:()=>['bash','output_read']};
+  installOriginals(api,store);
+  const {default:filter} = await jiti.import('../extensions/output/filter.ts');
+  filter(api,store);
+  const ctx = {ui:{notify(){}},sessionManager:{getSessionId:()=>cwd,buildSessionProjection:()=>({messages})}};
+  const pairs = Array.from({length:40},(_,i)=>'=== RUN   Test'+i+'\n--- PASS: Test'+i+' (0.00s)\n').join('');
+  const diagnostic = '=== RUN   TestMismatch\n    a.go:34: want 32 got 500\n--- FAIL: TestMismatch (0.01s)\n';
+  const other = '=== RUN   TestA\n--- PASS: TestB (0.02s)\n=== RUN   TestLog\nwarning\n--- PASS: TestLog (0.00s)\n';
+  const raw = pairs + diagnostic + other + pairs + 'FAIL\nFAIL\tapp\t0.01s\nFAIL\n';
+  writeFileSync(join(cwd,'failure'),raw);
+  const result = await sdk.createBashTool(cwd).execute('fail',{command:'cat failure; exit 1'});
+  assert.equal(result.isError,true);
+  const event = {...result,type:'tool_result',toolName:'bash',toolCallId:'fail',input:{command:'go test -v -count=1 ./...'}};
+  const run = (changes={})=>hooks.tool_result({...event,...changes},ctx);
+  const compact = await run();
+  const text = compact.content[0].text;
+  assert.equal(text.split('[40 passing Go tests omitted]').length,3);
+  assert.ok(text.includes(diagnostic+other));
+  assert.match(text,/Command exited with code 1/);
+  assert.equal(compact.isError,undefined);
+  assert.equal(compact.structuredContent,undefined);
+  assert.equal(event.structuredContent.output,raw);
+  const id = text.match(/\/output show ([\w-]+)/)[1];
+  assert.equal(store.get(id,cwd).text,event.content[0].text);
+  const read = ()=>reader.execute('read',{id,search:'Test15'},undefined,undefined,ctx);
+  messages.push(message('fail',compact.content));
+  await assert.rejects(read(),/unavailable/);
+  messages[0].isError = true;
+  assert.match((await read()).content[0].text,/PASS: Test15/);
+  for (const change of [{parentToolCallId:'script'},{isError:false},{content:[{type:'text',text:raw}]},
+    ...['go test','go test -v | tee log','cat failure','go test -v; false'].map(command=>({input:{command}})),
+    ...[{truncated:true},{exit_code:2},{output:'different'}].map(fields=>({structuredContent:{...event.structuredContent,...fields}}))]) {
+    assert.equal(await run(change),undefined);
+  }
+  for (const mode of ['shadow','off']) { configure(mode); assert.equal(await run(),undefined); }
+});

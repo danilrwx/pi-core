@@ -143,9 +143,13 @@ export function filterMatches(event:ToolResultEvent, row:Row | undefined) {
 
 function completeBash(event:ToolResultEvent) {
   const part = event.content[0], data = event.structuredContent;
-  if (event.toolName !== 'bash' || event.isError || event.content.length !== 1 ||
+  if (event.toolName !== 'bash' || event.content.length !== 1 ||
       part.type !== 'text' || part.text.length < 512 || part.text.length > 128 * 1024 || !data || typeof data !== 'object' ||
-      Array.isArray(data) || !('exit_code' in data) || data.exit_code !== 0 || data.truncated !== false || data.output !== part.text) return;
+      Array.isArray(data) || !('exit_code' in data) || data.truncated !== false || typeof data.output !== 'string') return;
+  if (event.isError) {
+    if (event.parentToolCallId !== undefined || data.exit_code !== 1 ||
+        part.text !== data.output + '\n\nCommand exited with code 1') return;
+  } else if (data.exit_code !== 0 || data.output !== part.text) return;
   return {part,data};
 }
 

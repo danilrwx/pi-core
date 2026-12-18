@@ -26,7 +26,7 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   assert.deepEqual(Object.keys(commands), ['output']);
   command = commands.output.handler;
   const complete = commands.output.getArgumentCompletions;
-  assert.deepEqual(complete('').map(item => item.value), ['local','auto','on','off','shadow','status','show']);
+  assert.deepEqual(complete('').map(item => item.value), ['local','auto','on','off','shadow','status','show','sift']);
   assert.deepEqual(complete('sh').map(item => item.value), ['shadow','show']);
   assert.equal(complete('show '), null);
   const ctx = {ui:{notify: msg => notes.push(msg)}, modelRegistry:{

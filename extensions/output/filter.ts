@@ -1,14 +1,16 @@
+import { access, constants } from 'node:fs/promises';
+import { siftPath, siftPreview } from './sift.ts';
 import { logPreview, sourceDump, sourcePreview } from './bash-preview.ts';
 import { readPreview } from './read-preview.ts';
 import { originalStore } from './originals.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { classify } from '../lib/classifier.ts';
 import { applied, hasSample, resetSample } from '../lib/classifier-stats.ts';
-import { preview, policyKey, featureConfig, setFeatureMode } from '../lib/classifier-config.ts';
+import { classifierConfig, saveClassifier, preview, policyKey, featureConfig, setFeatureMode } from '../lib/classifier-config.ts';
 
-import { completeFirstWords } from '../lib/complete.ts';
+import { completeArgs } from '../lib/complete.ts';
 import { bashReturns, groupRg, filterMatches, outputMeter, reduction } from './meter.ts';
-import { candidate, confirmedTests, groupStatus, shortStatus } from './compact.ts';
+import { candidate, confirmedTests, failedGoPreview, groupStatus, shortStatus } from './compact.ts';
 
 function providerReport(usage?: {input:number; output:number; cacheRead:number; cacheWrite:number; cost?:{total:number}}) {
   if (!usage) return '';
@@ -25,16 +27,33 @@ function providerReport(usage?: {input:number; output:number; cacheRead:number; 
 export default function outputFilter(pi: ExtensionAPI, originals = originalStore()) {
   const meter = outputMeter();
   const pending = bashReturns();
+  let siftSample:string | object | undefined;
   pi.on('agent_start', () => { meter.reset(); pending.clear(); });
   pi.on('agent_end', () => { pending.clear(); });
   pi.registerCommand('output', {
     description: 'Filter repetitive Bash output, inspect Token Saver statistics or show an original result.',
-    getArgumentCompletions: prefix => completeFirstWords(prefix, ['local', 'auto', 'on', 'off', 'shadow', 'status', 'show'], {
+    getArgumentCompletions: prefix => completeArgs(prefix, ['local', 'auto', 'on', 'off', 'shadow', 'status', 'show', 'sift'], {sift:['shadow','on','off']}, {
+      sift: 'Optional local Sift fallback',
       local: 'Local filters only', auto: 'Preview once before filtering', on: 'Enable after preview', off: 'Disable filtering',
       shadow: 'Preview without changing output', status: 'Show current mode', show: 'Open the original by ID',
     }),
     async handler(args, ctx) {
       const [mode, id, extra] = args.trim().split(/\s+/);
+      if (mode === 'sift') {
+        const root = classifierConfig();
+        if (!root) return ctx.ui.notify('Invalid classifier.json. Check /jev status.', 'error');
+        if (extra || (id !== 'shadow' && id !== 'on' && id !== 'off')) return ctx.ui.notify('Use /output sift shadow|on|off. Binary: '+siftPath(), 'info');
+        if (id === 'on' && root.sift !== 'on' && (root.sift !== 'shadow' || siftSample !== (ctx.sessionManager?.getSessionId() ?? ctx))) {
+          return ctx.ui.notify('Run /output sift shadow and review a Sift preview first.', 'warning');
+        }
+        if (id !== 'off') {
+          try { await access(siftPath(),constants.X_OK); }
+          catch { return ctx.ui.notify('Install a trusted Sift executable at '+siftPath(), 'warning'); }
+        }
+        await saveClassifier({...root,sift:id});
+        siftSample = undefined;
+        return ctx.ui.notify('Sift: '+id+'. Binary: '+siftPath(), 'info');
+      }
       if (mode === 'show') {
         if (!id || extra) return ctx.ui.notify('Use /output show ID', 'error');
         const original = originals.get(id, ctx.sessionManager?.getSessionId() ?? ctx);
@@ -49,10 +68,10 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
       if (!id && (!mode || mode === 'status')) {
         const last = ctx.sessionManager?.getBranch?.().slice().reverse().find(e => e.type === 'message' && e.message.role === 'assistant');
         const info = last?.type === 'message' && last.message.role === 'assistant' ? providerReport(last.message.usage) : '';
-        return ctx.ui.notify(`Output filter: ${config.mode}. For generated diffs, end git diff with # overview.${meter.report(ctx.sessionManager?.getSessionId())}${info}`, 'info');
+        return ctx.ui.notify(`Output filter: ${config.mode}. Sift: ${classifierConfig()?.sift ?? 'off'}. For generated diffs, end git diff with # overview.${meter.report(ctx.sessionManager?.getSessionId())}${info}`, 'info');
       }
       if (id || (mode !== 'local' && mode !== 'auto' && mode !== 'off' && mode !== 'shadow' && mode !== 'on')) {
-        return ctx.ui.notify('Use /output [local|auto|on|off|shadow|status] or /output show ID', 'error');
+        return ctx.ui.notify('Use /output [local|auto|on|off|shadow|status], /output sift shadow|on|off or /output show ID', 'error');
       }
       if (mode === 'on' && config.mode !== 'on' && (config.mode !== 'shadow' || !hasSample('output', policyKey('output')))) {
         return ctx.ui.notify('Run /output shadow and review a suggestion first.', 'warning');
@@ -76,24 +95,34 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
     const bash = pending.match(event,ctx.sessionManager?.getSessionId());
     if (!bash) return;
     const {part,data,command,script,json,before} = bash;
-    const config = featureConfig('output');
+    const root = classifierConfig();
+    const config = featureConfig('output',root);
     if (config.mode === 'off') return;
+    const failed = event.isError ? failedGoPreview(command,part.text) : undefined;
+    if (event.isError && !failed) return;
     const status = shortStatus(command);
     const grouped = status ? groupStatus(part.text) : groupRg(command,part.text);
     const log = logPreview(command,part.text);
-    const page = grouped ?? log ?? (sourceDump(command) && sourcePreview(part.text));
+    let page = failed ?? grouped ?? log ?? (sourceDump(command) && sourcePreview(part.text));
     const plan = page ? undefined : candidate(part.text, command);
-    if (!plan && !page) return;
+    const session = ctx.sessionManager?.getSessionId() ?? ctx;
+    let sift: Awaited<ReturnType<typeof siftPreview>>;
+    if (!plan && !page) {
+      if (script || !root?.sift || root.sift === 'off') return;
+      sift = await siftPreview(command,part.text,ctx.signal);
+      if (!sift || ctx.signal?.aborted || session !== (ctx.sessionManager?.getSessionId() ?? ctx) ||
+          JSON.stringify(root) !== JSON.stringify(classifierConfig())) return;
+      page = sift.output;
+    }
     const local = !plan || plan.kindsPresent.every(kind => kind === 'duplicates' || kind === 'progress') ||
       (plan.kindsPresent.length === 1 && (plan.kindsPresent[0] === 'build' ||
         (plan.kindsPresent[0] === 'tests' && confirmedTests(command,part.text))));
     if (!local && (script || config.mode === 'local')) return;
     const render = (output:string) => json ? JSON.stringify({...data,output}) : output;
-    const shadow = local ? config.mode === 'shadow' : preview('output', config.mode);
-    const session = ctx.sessionManager?.getSessionId() ?? ctx;
+    const shadow = local ? config.mode === 'shadow' || (!!sift && root?.sift === 'shadow') : preview('output', config.mode);
     try {
       let compact: {output:string; summary:string} | undefined;
-      if (page) compact = {output:page, summary:status ? 'repeated status directories' : grouped ? 'repeated search paths' : log ? 'log records' : 'source lines'};
+      if (page) compact = {output:page, summary:sift ? 'Sift' : failed ? 'passing Go tests' : status ? 'repeated status directories' : grouped ? 'repeated search paths' : log ? 'log records' : 'source lines'};
       let key = 'local';
       if (!page && plan) {
         const approved = new Set<typeof plan.kindsPresent[number]>();
@@ -116,9 +145,14 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
       }
       if (shadow) {
         if (row && compact) row.preview += Buffer.byteLength(before) - Buffer.byteLength(render(compact.output));
+        if (sift) {
+          siftSample = session;
+          ctx.ui.notify('Sift preview: '+sift.before+' → '+sift.after+' o200k_base tokens before recovery notice. Output unchanged.', 'info');
+          return;
+        }
         ctx.ui.notify(`${key}: ${compact ? `would omit ${compact.summary}` : 'would keep full output'}. Output unchanged.`, 'info');
       } else if (compact) {
-        const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash');
+        const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash', !!failed);
         // Keep recovery model-only. The SDK excludes tools outside an explicit allowlist.
         const active = pi.getActiveTools?.();
         const defaults = pi.getSettings?.().defaultTools;
@@ -134,11 +168,13 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
         const output = render(previewText);
         if (row) {
           const kind = plan?.kindsPresent[0];
-          const category = script ? 'CodeMode' : !local ? undefined : status ? 'Git status' : grouped ? 'Search' : log ? 'Bash log' : page ? 'Bash source' :
+          const category = script ? 'CodeMode' : !local ? undefined : sift ? 'Sift' : failed ? 'Tests' : status ? 'Git status' : grouped ? 'Search' : log ? 'Bash log' : page ? 'Bash source' :
             kind === 'build' ? 'Build' : kind === 'tests' ? 'Tests' : 'Repeats/progress';
           reduction(row,before,output,category);
         }
         if (!local) applied('output', {savedChars:part.text.length - output.length});
+        // Preserve the native status and structured data for failures and Sift.
+        if (failed || sift) return {content:[{type:'text' as const,text:output}]};
         if (script) return {content:[event.content[0],{type:'text' as const,text:output}]};
         return {content: [{type: 'text' as const, text: output}], structuredContent: {...data, output}};
       }

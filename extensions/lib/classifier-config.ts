@@ -17,6 +17,7 @@ export interface ClassifierConfig {
   features?: Partial<Record<LiveFeature, Mode | FeatureOptions>>;
   order: string[];
   memory?: boolean;
+  sift?: 'off' | 'shadow' | 'on';
   outputFilter?: 'off' | 'shadow' | 'on';
   threshold?: number;
   timeoutMs?: number;
@@ -33,10 +34,11 @@ function validate(value: unknown): ClassifierConfig {
   const c = value as ClassifierConfig & {privateFallback?: string[]};
   if (!c || !Array.isArray(c.order) || !c.order.length || c.order.length > 16 ||
       c.order.some(item => typeof item !== 'string' || item.length > 512 || !/^[\w.-]+(?:\/[^\s,\/]+)*$/u.test(item)) ||
-      Object.keys(c).some(k => !['order','privateFallback','memory','outputFilter','threshold','timeoutMs','features'].includes(k)) ||
+      Object.keys(c).some(k => !['order','sift','privateFallback','memory','outputFilter','threshold','timeoutMs','features'].includes(k)) ||
       (c.privateFallback !== undefined && (!Array.isArray(c.privateFallback) || c.privateFallback.length > 16 ||
         c.privateFallback.some(p => typeof p !== 'string' || !/^[\w.-]+$/.test(p)))) ||
       (c.outputFilter !== undefined && !['off','shadow','on'].includes(c.outputFilter)) ||
+      (c.sift !== undefined && !['off','shadow','on'].includes(c.sift)) ||
       (c.memory !== undefined && typeof c.memory !== 'boolean') ||
       (c.threshold !== undefined && (!Number.isFinite(c.threshold) || c.threshold < 0 || c.threshold > 1)) ||
       (c.timeoutMs !== undefined && (!Number.isSafeInteger(c.timeoutMs) || c.timeoutMs < 250 || c.timeoutMs > 60000))) {

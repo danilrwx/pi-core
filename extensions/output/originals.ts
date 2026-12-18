@@ -5,7 +5,7 @@ import { Type, type Static } from 'typebox';
 const ttl = 30 * 60_000;
 const capacity = 12;
 const maxBytes = 12 * 1024;
-type Item = {session:string | object; call:string; tool:string; text:string; timer:NodeJS.Timeout; expires:number};
+type Item = {failed:boolean; session:string | object; call:string; tool:string; text:string; timer:NodeJS.Timeout; expires:number};
 
 // A handle is not a path or a capability: model access also requires the
 // original tool result to remain visible in the current session projection.
@@ -21,11 +21,11 @@ export function originalStore() {
     if (Date.now() >= item.expires) { drop(id); return; }
     return item;
   }
-  function save(session:string | object, call:string, text:string, tool:'bash'|'codemode'='bash') {
+  function save(session:string | object, call:string, text:string, tool:'bash'|'codemode'='bash', failed=false) {
     if (items.size >= capacity) drop(items.keys().next().value!);
     const id = randomUUID();
     const timer = setTimeout(() => drop(id),ttl).unref();
-    items.set(id,{session,call,tool,text,timer,expires:Date.now()+ttl});
+    items.set(id,{failed,session,call,tool,text,timer,expires:Date.now()+ttl});
     return id;
   }
   return {get,save,clear() { for (const id of items.keys()) drop(id); }};
@@ -77,7 +77,7 @@ export function installOriginals(pi:ExtensionAPI, store:ReturnType<typeof origin
       const item = store.get(params.id,ctx.sessionManager.getSessionId());
       if (!item?.call || !pi.getActiveTools().includes('bash') || !pi.getActiveTools().includes(item.tool) ||
           !ctx.sessionManager.buildSessionProjection().messages.some(m =>
-        m.role === 'toolResult' && m.toolName === item.tool && m.toolCallId === item.call && !m.isError &&
+        m.role === 'toolResult' && m.toolName === item.tool && m.toolCallId === item.call && !!m.isError === item.failed &&
         m.content.some(p => p.type === 'text' && p.text.includes(`/output show ${params.id}`)))) {
         throw new Error('Original unavailable or expired.');
       }

@@ -194,3 +194,22 @@ export function candidate(text: string, command: unknown) {
     return {output, summary: [...approved].map(kind => `${counts[kind]} ${labels[kind]}`).join(', ')};
   }};
 }
+
+// Never skip a diagnostic: only adjacent, same-name RUN/PASS pairs without output.
+export function failedGoPreview(command:unknown, text:string) {
+  if (typeof command !== 'string' || !/^go test(?: [\w./=+-]+)*$/.test(command) ||
+      !command.split(' ').includes('-v') || !/^--- FAIL: Test\w+/m.test(text) || !/^FAIL$/m.test(text)) return;
+  const lines = text.split('\n'), out:string[] = [];
+  let count = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const name = /^=== RUN   (Test\w+)$/.exec(lines[i])?.[1];
+    const pass = name && /^--- PASS: (Test\w+) \(\d+\.\d+s\)$/.exec(lines[i+1] ?? '');
+    if (pass && pass[1] === name) { count++; i++; continue; }
+    if (count) out.push('[' + count + ' passing Go tests omitted]');
+    count = 0;
+    out.push(lines[i]);
+  }
+  if (count) out.push('[' + count + ' passing Go tests omitted]');
+  const result = out.join('\n');
+  return text.length - result.length >= 512 ? result : undefined;
+}
