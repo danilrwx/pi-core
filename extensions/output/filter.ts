@@ -2,6 +2,8 @@ import { access, constants } from 'node:fs/promises';
 import { recordSavings, recordUnfiltered } from '../lib/local-savings.ts';
 import { repeatedReads } from './repeated.ts';
 import { goJson } from './go-json.ts';
+import { opsLogs } from './ops-logs.ts';
+import { opsDocument, opsJson, kubeColumns } from './ops-table.ts';
 import { table, ranges } from './structured.ts';
 import { siftPath, siftPreview } from './sift.ts';
 import { logPreview, sourceDump, sourcePreview } from './bash-preview.ts';
@@ -13,7 +15,7 @@ import { applied, hasSample, resetSample } from '../lib/classifier-stats.ts';
 import { classifierConfig, saveClassifier, preview, policyKey, featureConfig, setFeatureMode } from '../lib/classifier-config.ts';
 
 import { completeArgs } from '../lib/complete.ts';
-import { bashReturns, groupRg, filterMatches, outputMeter, reduction } from './meter.ts';
+import { bashReturns, groupRg, searchRuns, filterMatches, outputMeter, reduction } from './meter.ts';
 import { candidate, confirmedTests, failedGoPreview, groupStatus, shortStatus } from './compact.ts';
 
 function providerReport(usage?: {input:number; output:number; cacheRead:number; cacheWrite:number; cost?:{total:number}}) {
@@ -111,20 +113,24 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
     };
     // Never pass unsupported event streams or structured documents through generic line filters.
     const stream = command.startsWith('go test ') && command.split(' ').includes('-json');
-    const document = /^(?:cat (?:-- )?[\w./-]+\.json|kubectl get [\w./-]+(?: [\w./=-]+)* (?:-o json|--output=json))$/.test(command);
-    const patch = /^(?:git diff(?: --(?:cached|staged))?|cat (?:-- )?[\w./-]+\.(?:diff|patch)) # ranges$/.test(command);
+    const ops = opsDocument(command);
+    const document = ops || /^cat (?:-- )?[\w./-]+\.json$/.test(command);
+    const patch = /^(?:git diff(?: --(?:cached|staged))?|glab mr diff(?: \d+)?|cat (?:-- )?[\w./-]+\.(?:diff|patch)) # ranges$/.test(command);
     const structured = stream || document || patch;
     if (script && structured) return;
     const events = stream && typeof data.output === 'string' ? goJson(command,data.output,!!event.isError) : undefined;
     const failed = event.isError && !stream ? failedGoPreview(command,part.text) : undefined;
     if (event.isError && !events && !failed) return missed();
-    const rows = document ? table(part.text) : undefined;
+    const api = ops === 'json' ? opsJson(part.text) : undefined;
+    const rows = ops === 'columns' ? kubeColumns(part.text) : ops ? api?.preview : document ? table(part.text) : undefined;
+    const repeats = script ? undefined : opsLogs(command,part.text);
     const blocks = patch ? ranges(part.text) : undefined;
     const status = shortStatus(command);
-    const grouped = status ? groupStatus(part.text) : groupRg(command,part.text);
+    const batch = script ? undefined : searchRuns(command,part.text);
+    const grouped = status ? groupStatus(part.text) : batch ?? groupRg(command,part.text);
     const log = logPreview(command,part.text);
     const summary = events && event.isError ? events+'\n\nCommand exited with code 1' : events;
-    let page = failed ?? summary ?? rows ?? blocks ?? grouped ?? log ?? (sourceDump(command) && sourcePreview(part.text));
+    let page = failed ?? summary ?? rows ?? blocks ?? repeats ?? grouped ?? log ?? (sourceDump(command) && sourcePreview(part.text));
     const plan = page || structured ? undefined : candidate(part.text, command);
     const session = ctx.sessionManager?.getSessionId() ?? ctx;
     let sift: Awaited<ReturnType<typeof siftPreview>>;
@@ -142,7 +148,7 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
     if (!local && (script || config.mode === 'local')) return missed();
     const render = (output:string) => json ? JSON.stringify({...data,output}) : output;
     const shadow = local ? config.mode === 'shadow' || (!!sift && root?.sift === 'shadow') : preview('output', config.mode);
-    const format = events ? 'Go JSON' : rows ? 'Tables' : blocks ? 'Ranges' : undefined;
+    const format = events ? 'Go JSON' : rows ? api?.category ?? 'Tables' : repeats ? 'Ops logs' : blocks ? 'Ranges' : undefined;
     try {
       let compact: {output:string; summary:string} | undefined;
       if (page) compact = {output:page, summary:format ?? (sift ? 'Sift' : failed ? 'passing Go tests' : status ? 'repeated status directories' : grouped ? 'repeated search paths' : log ? 'log records' : 'source lines')};
@@ -198,7 +204,7 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
         }
         if (!local) applied('output', {savedChars:part.text.length - output.length});
         // Preserve the native status and structured data for failures and structured previews.
-        if (failed || sift || format) return {content:[{type:'text' as const,text:output}],structuredContent:data};
+        if (failed || sift || format || batch) return {content:[{type:'text' as const,text:output}],structuredContent:data};
         if (script) return {content:[event.content[0],{type:'text' as const,text:output}]};
         return {content: [{type: 'text' as const, text: output}], structuredContent: {...data, output}};
       }

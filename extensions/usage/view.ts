@@ -115,6 +115,24 @@ export function renderClassifiers(rows: ReturnType<typeof classifierStats>, widt
   return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
 
+function economicsLines({ economics }: UsageData, width: number) {
+  if (!economics || (!economics.records && !economics.tools.length)) return [];
+  const { split, compactions, following, tools } = economics;
+  const lines = ['', 'Context economics · active branch'];
+  if (economics.records) lines.push(
+    `SDK estimates · cache read ${formatCost(split.cacheRead)} · fresh input ${formatCost(split.input)}`,
+    `  output ${formatCost(split.output)} · cache write ${formatCost(split.cacheWrite)}`,
+  );
+  if (compactions.count) {
+    lines.push(`Subsets, not extra charges · compactions ×${compactions.count}: ${formatCost(compactions)}`);
+    const input = following.missingInput ? (following.input ? `${following.input} + ?` : 'unknown') : following.input;
+    lines.push(following.count ? `First successful request after compaction ×${following.count}: ${formatCost(following)} · uncached input ${input} tokens` :
+      'No successful request after compaction yet.');
+  }
+  if (tools.length) lines.push('Top tool results · UTF-8 text bytes', tools.map(t => `${t.family} ${t.bytes} B`).join(' · '));
+  return lines.flatMap(line => wrapTextWithAnsi(line, width));
+}
+
 function savingsLines(session:string) {
   const rows = localSavings(session);
   const missed = unfiltered(session);
@@ -164,7 +182,7 @@ function renderPeriod(data: UsageData, w: number, theme: ThemeLike, active: Usag
   if (summary.unknownCosts) lines.push(theme.fg("dim", `Unknown cost for ${summary.unknownCosts} messages`));
   lines.push("");
   lines.push(...renderModelTable(summary, w, theme));
-  if (active === "session") lines.push(...savingsLines(data.currentSessionId));
+  if (active === "session") lines.push(...economicsLines(data, w), ...savingsLines(data.currentSessionId));
   if (active === "session" && data.prices?.length) lines.push("", ...renderPrices(data.prices, w));
   return lines.map((line) => truncateToWidth(line, w, ""));
 }
@@ -179,7 +197,7 @@ function usageText(data: UsageData): string {
     return `${period.label}: ${formatCost(summary)} · ${summary.messages} messages · ${formatTokens(prompt + summary.output)} tokens · hit ${Math.round(cacheRate(summary) * 100)}%`;
   });
   const table = renderUsage(data, 80, plainTheme, "all").join("\n");
-  return ["Usage", ...sections, ...savingsLines(data.currentSessionId), "", table, "", ...renderPrices(data.prices ?? [], 100), "", ...renderClassifiers(classifierStats(), 100)].join("\n");
+  return ["Usage", ...sections, ...economicsLines(data, 100), ...savingsLines(data.currentSessionId), "", table, "", ...renderPrices(data.prices ?? [], 100), "", ...renderClassifiers(classifierStats(), 100)].join("\n");
 }
 
 export async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, start: Tab, report: () => string) {

@@ -106,13 +106,105 @@ export function groupMatches(event:ToolResultEvent) {
   return groupRows(part.text, false);
 }
 
-// Only plain numbered searches. Refuse context, shell composition and output modifiers.
+// Deliberately not a shell parser: allow one direct rg invocation only.
+const numberedRg = /^rg -n (?:-w )?(?:-C ?([1-9]\d?) (?:-w )?)?(?:'[^'\r\n-][^'\r\n]*'|[\w.]+)(?: [\w./@+][\w./@+-]*)*$/;
+const filesRg = /^rg --files(?: [\w./@+][\w./@+-]*)*$/;
+const searchPath = /^[\p{L}\p{N}_./@+ -]+$/u;
+
 export function groupRg(command:unknown, text:string) {
-  if (typeof command !== 'string' || !/^rg -n (?:-w )?(?:'[^'\r\n-][^'\r\n]*'|[\w.]+)(?: [\w./@+][\w./@+-]*)*$/.test(command) ||
-      text.length < 2000 || /[\x00-\x08\x0b-\x1f]/.test(text)) return;
+  if (typeof command !== 'string' || /[\x00-\x1f]/.test(command) || text.length < 2000 ||
+      text.length > 128 * 1024 || /[\x00-\x08\x0b-\x1f]/.test(text)) return;
+  const files = filesRg.test(command), numbered = numberedRg.exec(command);
+  if (!files && !numbered) return;
+  const context = !!numbered?.[1];
   const end = text.endsWith('\n') ? '\n' : '';
-  const output = groupRows(end ? text.slice(0,-1) : text, true);
-  if (output) return output + end;
+  const body = end ? text.slice(0,-1) : text;
+  const rows = body.split('\n');
+  const grouped:string[] = [];
+  let path = '', block = '', last = 0, matched = false, hasContext = false;
+  for (const row of rows) {
+    if (files) {
+      if (!searchPath.test(row) || row.endsWith('/') || row === '--') return;
+      grouped.push(row);
+      continue;
+    }
+    if (context && row === '--') {
+      if (!matched) return;
+      grouped.push(row);
+      block = ''; matched = false;
+      continue;
+    }
+    // Context uses path-N-text instead of path:N:text. Take the first
+    // delimiter and require the whole block to agree with its match path.
+    const match = context ? /^([\p{L}\p{N}_./@+ -]+?)([:-])([1-9]\d*)\2/u.exec(row)
+      : /^([\p{L}\p{N}_./@+ -]+)(:)([1-9]\d*):/u.exec(row);
+    if (!match) return;
+    const [,file,separator,number] = match;
+    if (context) {
+      const n = Number(number);
+      if (!Number.isSafeInteger(n) || (block && (file !== block || n !== last+1))) return;
+      block = file; last = n;
+      if (separator === ':') matched = true;
+      else hasContext = true;
+    }
+    if (path !== file) grouped.push('File: ' + (path = file));
+    grouped.push(row.slice(file.length+1));
+  }
+  if (context && (!matched || !hasContext)) return;
+  const plain = grouped.join('\n');
+  const dirs = groupDirectories(grouped,files);
+  // Preserve the familiar full path headers for marginal improvements.
+  const output = plain.length - dirs.length >= 128 ? dirs : plain;
+  if (body.length - output.length < 512) return;
+  const valid = files || context || output !== plain ? verifySearch(rows,output,files) : safeGrep(body,output,true);
+  if (valid) return output + end;
+}
+
+// Keep the order, including repeated directories. Compare sibling groups
+// with a shared ancestor (for deep trees containing one result per folder).
+function groupDirectories(lines:string[], files:boolean) {
+  const label = files ? '' : 'File: ';
+  let common:string | undefined, previous = '';
+  const siblings:string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith(label)) { siblings.push(line); continue; }
+    const path = line.slice(label.length), dir = path.slice(0,path.lastIndexOf('/')+1);
+    if (common === undefined) common = dir;
+    else if (!dir.startsWith(common)) {
+      let i = 0;
+      while (i < common.length && common[i] === dir[i]) i++;
+      common = i ? common.slice(0,common.lastIndexOf('/',i-1)+1) : '';
+    }
+    if (dir !== previous) {
+      siblings.push('Dir: ' + (dir || '(root)'));
+      previous = dir;
+    }
+    siblings.push(label + path.slice(dir.length));
+  }
+  const local = siblings.join('\n');
+  if (!common) return local;
+  const prefix = common;
+  const shared = ['Dir: ' + prefix,...lines.map(line => line.startsWith(label) ? label + line.slice(label.length+prefix.length) : line)].join('\n');
+  return shared.length < local.length ? shared : local;
+}
+
+// Decode the rendered headers independently and compare every original row,
+// including separators and the distinction between context and match lines.
+function verifySearch(rows:string[], output:string, files:boolean) {
+  let dir = '', path = '', index = 0;
+  for (const line of output.split('\n')) {
+    if (line.startsWith('Dir: ')) { dir = line === 'Dir: (root)' ? '' : line.slice(5); path = ''; continue; }
+    if (files) {
+      if (rows[index++] !== dir + line) return false;
+    } else if (line.startsWith('File: ')) path = dir + line.slice(6);
+    else if (line === '--') {
+      if (rows[index++] !== line) return false;
+    } else {
+      const separator = /^[1-9]\d*([:-])/.exec(line)?.[1];
+      if (!path || !separator || rows[index++] !== path + separator + line) return false;
+    }
+  }
+  return index === rows.length;
 }
 
 function groupRows(text:string, rg:boolean) {
@@ -185,4 +277,38 @@ export function bashReturns() {
     return {...saved.bash,command:saved.command,script:true,json,before:body.text};
   }
   return {match,clear:() => pending.clear()};
+}
+
+// A batch can include unrelated output. Factor only exact adjacent prefixes,
+// never attribute a row to a command or infer where a shell pipeline ends.
+export function searchRuns(command: string, text: string) {
+  if (!command.startsWith('rg -n ') || !/[;\n]/.test(command) || /# raw|--json|--heading/.test(command) ||
+      text.length < 2000 || Buffer.byteLength(text) > 131072 || /[\x00-\x08\x0b-\x1f]|^\[Prefix /m.test(text)) return;
+  const lines = text.split('\n'), out: string[] = [];
+  const prefixes = lines.map(line => /^([\w./@+-]+:)[1-9]\d*:/.exec(line)?.[1]);
+  if (!lines.some((line,i) => line && !prefixes[i])) return;
+  for (let i = 0; i < lines.length;) {
+    const prefix = prefixes[i];
+    let end = i+1;
+    if (prefix) while (prefixes[end] === prefix) end++;
+    const label = '[Prefix next ' + (end-i) + ' lines with ' + prefix + ']';
+    if (prefix && end-i >= 3 && prefix.length*(end-i) > label.length+1) {
+      out.push(label);
+      while (i < end) out.push(lines[i++].slice(prefix.length));
+    } else while (i < end) out.push(lines[i++]);
+  }
+  const preview = out.join('\n');
+  if (text.length - preview.length < 512) return;
+  let prefix = '', remaining = 0, index = 0;
+  for (const line of out) {
+    const header = /^\[Prefix next (\d+) lines with ([\w./@+-]+:)\]$/.exec(line);
+    if (header) {
+      if (remaining) return;
+      prefix = header[2]; remaining = Number(header[1]);
+    } else {
+      if (lines[index++] !== (remaining ? prefix + line : line)) return;
+      if (remaining) remaining--;
+    }
+  }
+  if (!remaining && index === lines.length) return preview;
 }

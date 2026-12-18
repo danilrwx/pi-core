@@ -112,6 +112,8 @@ The seven core tools on Unix are `read`, `bash`, `edit`, `write`, `background_jo
 |---|---|---|
 | A large source file | An unbounded read starts with a preview. | Ask for a line range or search with `rg -n`. |
 | A repeated read in one turn | Pi reads the file again. If the full result is still in context, the model can receive a diff or an unchanged notice. | Request `offset=1`. |
+| Search results | Group repeated paths in numbered matches, context lines and file lists. | Add ` # raw` to the Bash command. |
+| Kubernetes and GitLab | Compact aligned columns, JSON responses and identical log blocks. | Use `/output show <id>` for the original. |
 | Repeated JSON fields | A complete table keeps nested values and prints common fields once. | Add ` # raw` to the Bash command. |
 | Generated patches | `git diff # ranges` groups consecutive numbered files after an exact reconstruction check. | Run plain `git diff` to skip ranges. |
 | A long test log | Summarize passing tests and keep failures for `go test -v` and `go test -json`. | Use `/output show <id>` from the result. |
@@ -135,6 +137,8 @@ For example, a Node.js test run returned 7,179 characters of JSON. The preview u
 ## Measure your own session
 
 Open `/usage` after a long build or a large read. The session view shows how many **UTF-8 bytes** each local filter removed in the current process. These counters do not measure provider tokens or money saved.
+
+**Context economics** shows the SDK cost breakdown and the five largest tool families on the active branch. See how much uncached input the first requests after compaction used. Compaction and follow-up costs are already included in the totals, not additional charges.
 
 ![Illustrative /usage panel with synthetic counts for reads, tests and Git status.](docs/usage.svg)
 

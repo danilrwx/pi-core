@@ -17,6 +17,7 @@ import {
   SessionManager,
   withFileMutationQueue,
   type ExtensionContext,
+  type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 
 export interface UsagePoint {
@@ -49,6 +50,7 @@ export interface Summary extends Totals { models: ModelTotal[] }
 
 export interface UsageData {
   currentSessionId: string;
+  economics?: ReturnType<typeof contextEconomics>;
   current: Summary;
   today: Summary;
   week: Summary;
@@ -307,9 +309,73 @@ async function pooled<T>(items: T[], limit: number, run: (item: T) => Promise<vo
   await Promise.all(workers);
 }
 
+const toolFamilies = new Set(['read', 'grep', 'find', 'ls', 'edit', 'write', 'codemode', 'background_job', 'output_read', 'rg', 'kubectl', 'glab']);
+const amount = () => ({ cost: 0, unknownCosts: 0 });
+function charge(sum: ReturnType<typeof amount>, value?: number) {
+  if (value !== undefined && Number.isFinite(value) && value >= 0) sum.cost += value;
+  else sum.unknownCosts++;
+}
+
+// Active branch only. Never persist commands, call IDs or text in the usage cache.
+export function contextEconomics(branch: readonly SessionEntry[]) {
+  const split = { input: amount(), cacheRead: amount(), output: amount(), cacheWrite: amount() };
+  const compactions = { count: 0, ...amount() };
+  const following = { count: 0, ...amount(), input: 0, missingInput: 0 };
+  const pending = new Map<string, string>();
+  const bytes = new Map<string, number>();
+  let after = false, records = 0;
+  for (const entry of branch) {
+    const msg = entry.type === 'message' ? entry.message : undefined;
+    if (msg?.role === 'toolResult') {
+      const family = msg.toolName === 'bash' ? pending.get(msg.toolCallId) ?? 'bash' :
+        toolFamilies.has(msg.toolName) ? msg.toolName : 'other';
+      pending.delete(msg.toolCallId);
+      if (Array.isArray(msg.content)) for (const part of msg.content) {
+        if (part?.type === 'text' && typeof part.text === 'string' && part.text) {
+          bytes.set(family, (bytes.get(family) ?? 0) + Buffer.byteLength(part.text));
+        }
+      }
+      continue;
+    }
+    if (msg?.role === 'assistant' && Array.isArray(msg.content)) for (const call of msg.content) {
+      if (call.type !== 'toolCall' || call.name !== 'bash' || !call.id || call.id.length > 512) continue;
+      const command = call.arguments?.command;
+      const family = typeof command === 'string' && /^\s*(rg|kubectl|glab|git|go|cat|npm|node)(?=\s|$)/.exec(command)?.[1];
+      if (pending.size >= 256) pending.delete(pending.keys().next().value!);
+      pending.set(call.id, family || 'bash');
+    }
+    const usage = msg?.role === 'assistant' ? msg.usage :
+      entry.type === 'compaction' || entry.type === 'branch_summary' || entry.type === 'usage' ? entry.usage : undefined;
+    if (entry.type === 'compaction') {
+      compactions.count++;
+      charge(compactions, costOf(usage));
+      after = true;
+    } else if (after && msg?.role === 'assistant' && ['stop', 'length', 'toolUse'].includes(msg.stopReason)) {
+      // Consecutive compactions can share one next request. Count it only once.
+      after = false;
+      following.count++;
+      charge(following, costOf(usage));
+      if (usage && Number.isSafeInteger(usage.input) && usage.input >= 0) following.input += usage.input;
+      else following.missingInput++;
+    }
+    if (!usage && entry.type !== 'compaction' && msg?.role !== 'assistant') continue;
+    records++;
+    for (const key of ['input', 'cacheRead', 'output', 'cacheWrite'] as const) {
+      const value = usage?.cost?.[key];
+      // An SDK zero with nonzero tokens can mean the model has no rate.
+      charge(split[key], value === 0 && usage?.[key] !== 0 ? undefined : value);
+    }
+  }
+  const tools = Array.from(bytes, ([family, bytes]) => ({ family, bytes }))
+    .sort((a, b) => b.bytes - a.bytes || a.family.localeCompare(b.family)).slice(0, 5);
+  return { records, split, compactions, following, tools };
+}
+
 export async function collectUsage(ctx: ExtensionContext): Promise<UsageData> {
   const currentSessionId = ctx.sessionManager.getSessionId();
-  const branchPoints = parseBranch(ctx.sessionManager.getBranch(), currentSessionId);
+  const branch = ctx.sessionManager.getBranch();
+  const branchPoints = parseBranch(branch, currentSessionId);
+  const economics = contextEconomics(branch);
   const points = new Map<string, UsagePoint>();
   for (const point of branchPoints) points.set(point.id, point);
 
@@ -355,10 +421,10 @@ export async function collectUsage(ctx: ExtensionContext): Promise<UsageData> {
 
   const allPoints = [...points.values()];
   const now = Date.now();
-  const current = summarize(branchPoints.length ? branchPoints : allPoints.filter((point) => point.sessionId === currentSessionId));
+  const current = summarize(branchPoints);
   const context = ctx.getContextUsage();
   return {
-    currentSessionId,
+    currentSessionId, economics,
     current,
     prices: modelPrices(ctx, current.models),
     today: summarize(allPoints, startOfDay(now), now + 1),
