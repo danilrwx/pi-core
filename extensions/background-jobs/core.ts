@@ -23,10 +23,8 @@ export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const LEFTOVER_MAX = 64;
 
 export type Liveness = "Mine" | "Other" | "Orphan" | "Dead";
-/** What a job reports: its exit only, or also every stdout line (a monitor). */
-export type Watch = "exit" | "lines";
 /** Why this plugin ended a job itself; absent when the command ended on its own or was killed from outside. */
-export type EndReason = "stopped" | "expired" | "flooded";
+export type EndReason = "stopped";
 /** A process of the job's group when its leader exited, identified by pid and start time. */
 export type Leftover = { pid: number; start: string };
 export type JobEnd = {
@@ -53,13 +51,10 @@ export type Job = {
   /** Start time of the owning Pi process (Linux): a later process with the same pid is another owner. */
   ownerStart?: string;
   startedAt: string;
-  watch: Watch;
   /** Session that started the job; its messages go only there. */
   sessionId?: string;
   /** Tool call that started the job; its messages are that call's deferred output. */
   toolCallId?: string;
-  /** Monitor description, shown in each of its messages. */
-  description?: string;
   /** Why this extension is stopping the job; written before the signal, copied into `end`. */
   stopping?: EndReason;
   /** Written by the owner when the shell exits; the process group may outlive it. */
@@ -75,7 +70,6 @@ export type SpawnCommand = (opts: {
   command: string;
   cwd: string;
   logPath: string;
-  stdout?: "log" | "pipe";
 }) => { spawned: Spawned; handle?: ChildProcess; logError?: () => Error | undefined } | Promise<{ spawned: Spawned; handle?: ChildProcess; logError?: () => Error | undefined }>;
 
 export function defaultRegistryRoot(): string {
@@ -392,10 +386,8 @@ export async function listJobs(registryRoot: string): Promise<Job[]> {
 export type SpawnDetachedOptions = {
   command: string;
   cwd: string;
-  /** A new file for each run; opened for append (a monitor's stdout is appended by Pi). */
+  /** A private log for each run, shared by stdout and stderr. */
   logPath: string;
-  /** "pipe" hands stdout to the caller (monitor events); stderr always goes to the log. */
-  stdout?: "log" | "pipe";
   shell?: string;
   shellArgs?: string[];
   commandTransport?: "argv" | "stdin";
@@ -406,7 +398,6 @@ export function spawnDetached({
   command,
   cwd,
   logPath,
-  stdout = "log",
   shell = "/bin/sh",
   shellArgs = ["-c"],
   commandTransport = "argv",
@@ -427,7 +418,7 @@ export function spawnDetached({
     try { appendPrivateLog(logPath, chunk); } catch (error) { failure = error as Error; }
   };
   child.stderr?.on("data", log);
-  if (stdout === "log") child.stdout?.on("data", log);
+  child.stdout?.on("data", log);
   child.once("error", () => {});
   if (fromStdin) {
     child.stdin?.on("error", () => {});
@@ -442,10 +433,8 @@ export async function startJob({
   cwd,
   command,
   name,
-  watch = "exit",
   sessionId,
   toolCallId,
-  description,
   onEnd,
   ownerPid = process.pid,
   registryRoot = bootRegistryDir(),
@@ -456,10 +445,8 @@ export async function startJob({
   cwd: string;
   command: string;
   name?: string;
-  watch?: Watch;
   sessionId?: string;
   toolCallId?: string;
-  description?: string;
   /** Receives the end once it is recorded; the end is recorded whenever the spawn returns its child. */
   onEnd?: OnEnd;
   ownerPid?: number;
@@ -493,7 +480,6 @@ export async function startJob({
     cwd: jobCwd,
     ownerPid,
     ...(ownerStart === undefined ? {} : { ownerStart }),
-    watch,
     occupying: true,
     startedAt: new Date().toISOString(),
   };
@@ -505,7 +491,6 @@ export async function startJob({
       command,
       cwd: jobCwd,
       logPath: log,
-      stdout: watch === "lines" ? "pipe" : "log",
     });
     spawned = child.spawned;
     // Taken now: a fast command can exit before its record is written below.
@@ -520,11 +505,9 @@ export async function startJob({
       ownerPid,
       ...(ownerStart === undefined ? {} : { ownerStart }),
       startedAt: placeholder.startedAt,
-      watch,
       ...leaderStartOf(spawned.pid),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(toolCallId === undefined ? {} : { toolCallId }),
-      ...(description === undefined ? {} : { description }),
     };
     await persist(job, registryRoot);
     if (exited !== undefined) void exited.then((exit) => endRun(job, exit, onEnd));

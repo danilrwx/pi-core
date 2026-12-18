@@ -1,19 +1,24 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { costOf, formatCost, formatMoney } from "./data.ts";
+import { inspectPrefix, modelDigest, type Prefix } from "./prefix.ts";
 
 interface Turn {
   index: number;
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  prompt: number;
-  hit: number;
+  output?: number;
+  prompt?: number;
+  hit?: number;
   cost?: number;
   cold: boolean;
   aborted: boolean;
-  at: number;
+  diagnostic?: string;
+}
+interface Session {
+  history: Turn[];
+  previous?: Prefix;
+  pending?: ReturnType<typeof inspectPrefix>;
+  model?: string;
+  compacted?: boolean;
 }
 const MAX_TURNS = 2000;
 const COLD_MIN_PROMPT = 4_000;
@@ -40,63 +45,108 @@ export function formatCacheReport(turns: Turn[]): string {
   for (const turn of turns) {
     if (turn.cost === undefined) unknownCosts++;
     else cost += turn.cost;
-    prompt += turn.prompt;
-    weighted += turn.hit * turn.prompt;
+    if (turn.hit !== undefined && turn.prompt !== undefined) {
+      prompt += turn.prompt;
+      weighted += turn.hit * turn.prompt;
+    }
     if (turn.cold) cold++;
   }
   const lines = [
-    `Cache · ${turns.length} turns · ${formatCost({ cost, unknownCosts })} · ${pct(prompt ? weighted / prompt : 0)} cached · ${cold} cold`,
+    `Cache · ${turns.length} turns · ${formatCost({ cost, unknownCosts })} · ${prompt ? pct(weighted / prompt) + " cached (measured)" : "cache hit unknown"} · ${cold} cold`,
     "",
     `${pad("TURN", 4)}  ${pad("PROMPT", 8)}  ${pad("HIT", 14, false)}  ${pad("COST", 8)}  ${pad("OUT", 7)}`,
     "─".repeat(52),
   ];
+  const tokens = (n?: number) => n === undefined ? "—" : formatTokens(n);
   for (const turn of turns.slice(-10)) {
-    lines.push(`${pad(String(turn.index), 4)}  ${pad(formatTokens(turn.prompt), 8)}  ${bar(turn.hit)} ${pad(pct(turn.hit), 3)}  ${pad(formatMoney(turn.cost), 8)}  ${pad(formatTokens(turn.output), 7)}${turn.cold ? "  COLD" : ""}`);
+    const hit = turn.hit === undefined ? "unknown" : bar(turn.hit) + " " + pad(pct(turn.hit), 3);
+    lines.push([pad(String(turn.index), 4), pad(tokens(turn.prompt), 8), pad(hit, 14, false),
+      pad(formatMoney(turn.cost), 8), pad(tokens(turn.output), 7)].join("  ") + (turn.cold ? "  COLD" : ""));
+    if (turn.diagnostic) lines.push("      " + turn.diagnostic);
   }
+  lines.push("Changes are possible causes only. Provider cache expiry is unknown.");
   return lines.join("\n");
 }
 
+function count(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 export default function cacheGuard(pi: ExtensionAPI) {
-  const sessions = new Map<string, Turn[]>();
-  pi.on("turn_end", (event, context): any => {
-    const message = event.message as any;
-    const usage = message?.usage;
-    if (message?.role !== "assistant" || !usage) return;
-    const input = Number(usage.input ?? 0);
-    const output = Number(usage.output ?? 0);
-    const cacheRead = Number(usage.cacheRead ?? 0);
-    const cacheWrite = Number(usage.cacheWrite ?? 0);
-    const prompt = input + cacheRead + cacheWrite;
-    if (prompt <= 0) return;
-    const id = context.sessionManager.getSessionId();
+  const sessions = new Map<string, Session>();
+  function session(ctx: ExtensionContext) {
+    const id = ctx.sessionManager.getSessionId();
     if (!id) return;
-    const history = sessions.get(id) ?? [];
-    sessions.set(id, history);
+    let state = sessions.get(id);
+    if (!state) sessions.set(id, state = { history: [] });
+    return state;
+  }
+
+  pi.on("turn_start", (_event, ctx) => {
+    const state = session(ctx);
+    if (state) state.pending = undefined;
+  });
+  pi.on("before_provider_request", (event, ctx) => {
+    const state = session(ctx);
+    // Retries replace the pending observation. Returning a value would replace the request.
+    if (state) state.pending = inspectPrefix(event.payload, state.previous);
+  });
+  pi.on("turn_end", (event, context) => {
+    const message = event.message;
+    const state = session(context);
+    if (!state) return;
+    const pending = state.pending;
+    state.pending = undefined;
+    if (message?.role !== "assistant") return;
+    const { history } = state;
     const previous = history.at(-1);
-    const hit = cacheRead / prompt;
-    const aborted = message.stopReason === "aborted";
-    const cold = Boolean(previous && !aborted && prompt >= COLD_MIN_PROMPT && hit < COLD_HIT && previous.hit - hit >= COLD_DROP);
+    const usage = message.usage;
+    const input = count(usage?.input);
+    const cacheRead = count(usage?.cacheRead);
+    const cacheWrite = count(usage?.cacheWrite);
+    const prompt = input !== undefined && cacheRead !== undefined && cacheWrite !== undefined
+      ? count(input + cacheRead + cacheWrite) : undefined;
+    const hit = prompt && cacheRead !== undefined ? cacheRead / prompt : undefined;
+    const aborted = message.stopReason === "aborted" || message.stopReason === "error";
+    const previousHit = previous?.hit;
+    const cold = !aborted && !previous?.aborted && previousHit !== undefined && hit !== undefined
+      && prompt !== undefined && prompt >= COLD_MIN_PROMPT && hit < COLD_HIT && previousHit - hit >= COLD_DROP;
+    const changes = pending?.changes ?? [];
+    const model = modelDigest(message.provider, message.model);
+    if (model && state.model && state.model !== model && !changes.includes("model")) changes.push("model");
+    if (state.compacted) changes.push("compaction");
+    const diagnostic = changes.length ? "Changed: " + changes.join(", ")
+      : !previous ? "Baseline" : !pending || !state.previous ? "Prefix comparison unavailable" : "No observed prefix or settings changes";
+    state.compacted = false;
+    state.previous = pending?.current;
+    state.model = model;
     history.push({
-      index: (previous?.index ?? 0) + 1, input, output, cacheRead, cacheWrite, prompt, hit,
-      cost: costOf(usage), cold, aborted, at: Date.now(),
+      index: (previous?.index ?? 0) + 1, output: count(usage?.output), prompt, hit,
+      cost: costOf(usage), cold, aborted, diagnostic,
     });
     if (history.length > MAX_TURNS) history.splice(0, history.length - MAX_TURNS);
     if (cold) {
-      context.ui.notify(`Cache dropped to ${pct(hit)} (was ${pct(previous!.hit)}) on a ${formatTokens(prompt)} prompt — context rewritten?`, "warning");
+      context.ui.notify(`Cache dropped to ${pct(hit)} (was ${pct(previousHit)}) on a ${formatTokens(prompt)} prompt. ${diagnostic}. Cause unknown.`, "warning");
     }
   });
 
   pi.on("session_before_compact", (_event, context) => {
-    context.ui.notify("Compacting context — prompt cache will reset.", "info");
+    context.ui.notify("Compacting context — the cached prefix may change.", "info");
   });
   pi.on("session_compact", (event, context) => {
-    const entry = event.compactionEntry as any;
-    context.ui.notify(`Compaction done (${formatTokens(entry?.tokensBefore ?? 0)} → ${formatTokens(entry?.estimatedTokensAfter ?? 0)} tokens) — prompt cache starts over.`, "warning");
+    const state = session(context);
+    if (state) state.compacted = true;
+    const entry = event.compactionEntry;
+    const before = count(entry?.tokensBefore);
+    const after = count(entry && "estimatedTokensAfter" in entry ? entry.estimatedTokensAfter : undefined);
+    const size = before === undefined ? "" : after === undefined ? ` (${formatTokens(before)} tokens before)`
+      : ` (${formatTokens(before)} → ~${formatTokens(after)} tokens)`;
+    context.ui.notify(`Compaction done${size}. Check /cache for the next measured hit rate.`, "info");
   });
 
   pi.on("session_shutdown", () => { sessions.clear(); });
   return {
-    report: (ctx: ExtensionContext) => formatCacheReport(sessions.get(ctx.sessionManager.getSessionId()) ?? []),
+    report: (ctx: ExtensionContext) => formatCacheReport(sessions.get(ctx.sessionManager.getSessionId())?.history ?? []),
     clear: (ctx: ExtensionContext) => sessions.delete(ctx.sessionManager.getSessionId()),
   };
 }

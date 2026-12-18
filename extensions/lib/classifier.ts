@@ -1,12 +1,11 @@
-import { ordinalQuantile } from '../../flow/battery.ts';
 import type { ClassifierResult, ClassifierContext, ClassifierModel, ClassifierApi } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
 import { measured, observed } from './classifier-stats.ts';
-import { isJevModel } from '../../flow/jev.ts';
-import { preview, featureConfig, policyKey, type Feature, classifierConfig, configPath, validTarget } from './classifier-config.ts';
+import { isJevModel } from './jev.ts';
+import { preview, featureConfig, policyKey, type LiveFeature, classifierConfig, configPath, validTarget } from './classifier-config.ts';
 
-export function classifierError(ctx: ExtensionContext, reason: string, feature?: Feature) {
+export function classifierError(ctx: ExtensionContext, reason: string, feature?: LiveFeature) {
   const root = classifierConfig();
   const config = feature && root ? featureConfig(feature, root) : root;
   if (feature) reason = feature + ': ' + reason;
@@ -16,7 +15,7 @@ export function classifierError(ctx: ExtensionContext, reason: string, feature?:
 }
 
 // A bare provider selects its registered Jev model. Explicit IDs can contain '/'.
-export function classifiers(ctx: ExtensionContext, feature?: Feature, only?: string) {
+export function classifiers(ctx: ExtensionContext, feature?: LiveFeature, only?: string) {
   const registry = ctx.modelRegistry;
   const config = classifierConfig();
   const order = only && config ? [only] : feature ? featureConfig(feature, config).order : config?.order ?? [];
@@ -34,7 +33,7 @@ export function classifiers(ctx: ExtensionContext, feature?: Feature, only?: str
     return [{ model, key: `${provider}/${model.id}` }];
   });
   // Resolve availability first, but never replay these payloads to a second provider.
-  return feature === 'memory' || feature === 'skills' ? targets.slice(0, 1) : targets;
+  return feature === 'memory' ? targets.slice(0, 1) : targets;
 }
 
 // Providers may ignore AbortSignal. Stop waiting locally without replaying the request.
@@ -61,7 +60,7 @@ function complete(request:ClassifierContext, result:ClassifierResult) {
   });
 }
 
-export async function classify(ctx: ExtensionContext, request: ClassifierContext, signal: AbortSignal, feature?: Feature) {
+export async function classify(ctx: ExtensionContext, request: ClassifierContext, signal: AbortSignal, feature?: LiveFeature) {
   return run(ctx, request, signal, classifiers(ctx,feature),feature);
 }
 
@@ -71,7 +70,7 @@ export function probeClassifier(ctx: ExtensionContext, request: ClassifierContex
   return run(ctx, request, signal, [target]);
 }
 
-async function run(ctx: ExtensionContext, request: ClassifierContext, signal: AbortSignal, targets: Target[], feature?: Feature) {
+async function run(ctx: ExtensionContext, request: ClassifierContext, signal: AbortSignal, targets: Target[], feature?: LiveFeature) {
   const shadow = feature && preview(feature, featureConfig(feature).mode) ? policyKey(feature) : undefined;
   if (feature) signal = AbortSignal.any([signal, AbortSignal.timeout(featureConfig(feature).timeoutMs)]);
   let reason = 'No classifier available';
@@ -82,11 +81,7 @@ async function run(ctx: ExtensionContext, request: ClassifierContext, signal: Ab
     function record(result?: ClassifierResult) {
       if (!feature) return;
       const cost = result?.usage?.cost;
-      let ok = result?.stopReason === 'stop' && complete(request,result);
-      // A malformed ordinal distribution cannot satisfy automatic shadow warm-up.
-      if (ok && feature === 'orchestrator' && request.questions.ordinal) {
-        try { ordinalQuantile(result!.answers.ordinal, 0.8); } catch { ok = false; }
-      }
+      const ok = result?.stopReason === 'stop' && complete(request,result);
       if (ok && shadow && !signal.aborted) observed(feature,shadow);
       measured(feature, key, performance.now()-start, ok, cost?.totalFromProvider ? cost.total : undefined);
       recorded = true;

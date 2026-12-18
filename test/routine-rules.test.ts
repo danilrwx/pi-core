@@ -3,33 +3,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { setImmediate as tick } from 'node:timers/promises';
-import { collapseEligible, routineChoice } from '../extensions/lib/routine-rules.ts';
+import { collapseEligible } from '../extensions/lib/routine-rules.ts';
 import { classifierStats, hasSample } from '../extensions/lib/classifier-stats.ts';
 import { jiti } from './host.mjs';
 
 const { default: outputFilter } = await jiti.import('../extensions/output/filter.ts');
-const { monitorWakeups } = await jiti.import('../extensions/background-jobs/wakeups.ts');
 const { policyKey } = await jiti.import('../extensions/lib/classifier-config.ts');
 
 test('only safe integer counts can cross the output threshold', () => {
   for (const n of [-1, 0, 4, 5.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) assert.equal(collapseEligible(n), false);
   for (const n of [5, 6, 5000]) assert.equal(collapseEligible(n), true);
-});
-
-test('routine decisions require the exact nonempty batch schema and at most 40 lines', () => {
-  assert.equal(routineChoice({ heartbeats: 40, progress: 0 }), 'collect');
-  assert.equal(routineChoice({ heartbeats: 39, progress: 1 }), 'progress');
-  assert.equal(routineChoice({ heartbeats: 0, progress: 40 }), 'progress');
-  for (const state of [null, [], {}, { heartbeats: 1 }, { progress: 1 }, { heartbeats: 0, progress: 0 },
-    { heartbeats: 40, progress: 1 }, { heartbeats: 1, progress: 0, errors: 0 }, { heartbeats: 0, progress: 1, dropped: 1 },
-    { heartbeats: 1, progress: 0, [Symbol('extra')]: 1 }]) {
-    assert.equal(routineChoice(state as Record<string, number>), 'attention');
-  }
-  for (const n of [-1, 0.1, NaN, Infinity, '1', null] as unknown as number[]) {
-    assert.equal(routineChoice({ heartbeats: n, progress: 2 }), 'attention');
-    assert.equal(routineChoice({ heartbeats: 2, progress: n }), 'attention');
-  }
 });
 
 function fixture(t: TestContext) {
@@ -43,10 +26,9 @@ function fixture(t: TestContext) {
   });
   const configure = (mode: string, order = ['demo']) => {
     const options = { mode, order };
-    writeFileSync(join(dir, 'classifier.json'), JSON.stringify({ order: ['demo'], features: { output: options, background: options } }));
+    writeFileSync(join(dir, 'classifier.json'), JSON.stringify({ order: ['demo'], features: { output: options } }));
   };
-  const notices: string[] = [], sent: string[][] = [], previews: string[] = [], calls: string[] = [];
-  let progress = 0;
+  const notices: string[] = [], calls: string[] = [];
   const ctx = {
     ui: { notify: (text: string) => notices.push(text) },
     modelRegistry: {
@@ -54,91 +36,144 @@ function fixture(t: TestContext) {
       getProviderAuthStatus: () => ({ configured: true }),
       async classify(_model, request) {
         calls.push('classify');
-        return { stopReason: 'stop', answers: request.questions.wakeup
-          ? { wakeup: { type: 'choice', choice: request.state.progress ? 'progress' : 'collect', confidence: 1 } }
-          : Object.fromEntries(Object.keys(request.questions).map(k => [k, { type: 'bool', probability: 1 }])) };
+        return { stopReason: 'stop', answers: Object.fromEntries(Object.keys(request.questions).map(k => [k, { type: 'bool', probability: 1 }])) };
       },
     },
   };
-  const monitor = monitorWakeups(lines => sent.push(lines), () => progress++, choice => previews.push(choice));
-  const push = (lines: string[], dropped = 0) => monitor.push(ctx, lines, dropped);
   let hook;
-  outputFilter({ on(_name, fn) { hook = fn; }, registerCommand() {} });
+  outputFilter({ on(name, fn) { if (name === 'tool_result') hook = fn; }, registerCommand() {} });
   const output = (text: string, extra = {}) => hook({ toolName: 'bash', input: { command: 'node --test' },
     content: [{ type: 'text', text }], structuredContent: { exit_code: 0, truncated: false, output: text }, ...extra }, ctx);
-  return { configure, calls, notices, output, push, monitor, sent, previews, progress: () => progress };
+  return { configure, calls, notices, output };
 }
 
 const repeated = (n: number) => Array(n).fill('worker ' + 'x'.repeat(160)).join('\n');
-const stats = (feature: string) => classifierStats().find(row => row.feature === feature)!;
+
+const passing = Array.from({ length: 7 }, (_, i) => `ok ${i + 1} - ${'y'.repeat(150)}`).join('\n');
 
 test('auto previews once, then applies Jev decisions', async t => {
   const f = fixture(t);
   f.configure('auto');
-  const text = repeated(7);
+  const text = passing;
   assert.equal(await f.output(text), undefined);
   assert.match(f.notices[0], /demo\/jev-demo: would omit/);
   assert.ok(hasSample('output', policyKey('output')));
-  assert.match((await f.output(text)).structuredContent.output, /5 identical lines omitted/);
-  f.push(['heartbeat']);
-  await tick();
-  assert.ok(hasSample('background', policyKey('background')));
-  assert.deepEqual(f.previews, ['collect']);
-  f.push(['still running', 'keepalive']);
-  await tick();
-  f.push(['heartbeat', 'progress: 99.9%']);
-  await tick();
-  assert.deepEqual(f.sent, [['heartbeat']]);
-  assert.equal(f.progress(), 1);
-  assert.match(f.monitor.takeSummary(), /2 earlier/);
-  for (const feature of ['output', 'background']) {
-    assert.equal(stats(feature).model, 'demo/jev-demo');
-    assert.equal(stats(feature).cost, undefined);
-    assert.equal(stats(feature).calls, stats(feature).applied + 1);
-  }
-  assert.equal(stats('background').avoidedWakeups, 2);
-  assert.ok(stats('output').savedChars > 0);
-  assert.equal(f.calls.filter(c => c === 'classify').length, 5);
+  assert.match((await f.output(text)).structuredContent.output, /5 passing tests omitted/);
+  const stats = classifierStats().find(row => row.feature === 'output')!;
+  assert.equal(stats.model, 'demo/jev-demo');
+  assert.equal(stats.cost, undefined);
+  assert.equal(stats.calls, stats.applied + 1);
+  assert.ok(stats.savedChars > 0);
+  assert.equal(f.calls.filter(c => c === 'classify').length, 2);
 });
 
-test('off and shadow do not alter results; on preserves excluded output and bypass batches', async t => {
+test('duplicates and progress are local in every mode and never warm up Jev', async t => {
+  const f = fixture(t);
+  const progress = Array.from({ length: 100 }, (_, i) => `Progress: ${i}%`).join('\n');
+  const before = classifierStats();
+  for (const mode of ['local', 'auto', 'on', 'shadow', 'off']) {
+    f.configure(mode);
+    for (const text of [repeated(7), progress, `${repeated(7)}\n${progress}`]) {
+      const notices = f.notices.length;
+      const result = await f.output(text);
+      if (mode === 'local' || mode === 'auto' || mode === 'on') {
+        assert.ok(result, `${mode} should compact on the first call`);
+        const compact = result.structuredContent.output;
+        if (text.includes('worker')) assert.match(compact, /5 identical lines omitted/);
+        if (text.includes('Progress')) assert.match(compact, /98 progress updates omitted/);
+        assert.equal(result.content[0].text, compact);
+      } else assert.equal(result, undefined);
+      assert.equal(f.notices.length, notices + Number(mode === 'shadow'));
+      if (mode === 'shadow') assert.match(f.notices.at(-1)!, /^local: would omit/);
+      assert.equal(hasSample('output', policyKey('output')), false);
+    }
+  }
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(classifierStats(), before);
+});
+
+test('off and shadow do not alter results; on preserves excluded output', async t => {
   const f = fixture(t);
   f.configure('off');
-  assert.equal(await f.output(repeated(7)), undefined);
-  f.push(['heartbeat']);
+  assert.equal(await f.output(passing), undefined);
   assert.deepEqual(f.notices, []);
-  assert.deepEqual(f.previews, []);
   f.configure('shadow');
   for (let i = 0; i < 2; i++) {
-    assert.equal(await f.output(repeated(7)), undefined);
-    f.push(['16%']); await tick();
+    assert.equal(await f.output(passing), undefined);
   }
   assert.equal(f.notices.length, 2);
-  assert.deepEqual(f.previews, ['progress', 'progress']);
   f.configure('on');
   assert.equal(await f.output(repeated(6)), undefined);
   assert.equal(await f.output(repeated(7), { isError: true }), undefined);
   assert.equal(await f.output(repeated(7), { parentToolCallId: 'nested' }), undefined);
-  const tests = Array.from({ length: 7 }, (_, i) => `ok ${i + 1} - ${'y'.repeat(150)}`).join('\n');
-  const text = `${repeated(6)}\nwarning: keep\n${tests}`;
+  const text = `${repeated(6)}\nwarning: keep\n${passing}`;
   const result = await f.output(text);
   assert.ok(result.structuredContent.output.startsWith(`${repeated(6)}\nwarning: keep\n`));
   assert.match(result.content[0].text, /5 passing tests omitted/);
-  f.push(['heartbeat', 'input required']);
-  f.push(['100%']);
-  f.push(['1%'], 3);
-  f.push(Array(41).fill('heartbeat'));
-  assert.equal(f.sent.length, 7);
-  assert.equal(f.progress(), 0);
-  assert.equal(f.calls.filter(c => c === 'classify').length, 5);
+  assert.equal(f.calls.filter(c => c === 'classify').length, 3);
 });
 
-test('missing Jev preserves output and wakes the agent', async t => {
+test('missing Jev preserves output', async t => {
   const f = fixture(t);
   f.configure('on', ['missing']);
-  assert.equal(await f.output(repeated(7)), undefined);
-  f.push(['heartbeat']);
-  await tick();
-  assert.deepEqual(f.sent, [['heartbeat']]);
-  assert.equal(f.calls.filter(call => call === 'classify').length, 0);
+  assert.equal(await f.output(passing), undefined);
+  assert.deepEqual(f.calls, ['missing']);
+});
+
+test('successful Go package lists and complete Node summaries are local, not Jev samples', async t => {
+  const f = fixture(t);
+  const packages = Array.from({length:60},(_,i)=>`ok\texample.org/project/pkg${i}\t(cached)`).join('\n');
+  const footer = '\nℹ tests 7\nℹ suites 0\nℹ pass 7\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 36.2\n';
+  for (const [command,text] of [['go test ./...',packages],['node --test',passing+footer]]) {
+    for (const mode of ['off','shadow','on','auto','local']) {
+      f.configure(mode);
+      const result = await f.output(text,{input:{command}});
+      if (mode === 'off' || mode === 'shadow') assert.equal(result,undefined);
+      else {
+        assert.match(result.structuredContent.output,/passing tests omitted/);
+        assert.ok(result.structuredContent.output.includes(command.startsWith('node') ? footer : 'pkg59'));
+      }
+    }
+  }
+  assert.deepEqual(f.calls,[]);
+  f.configure('on');
+  for (const suffix of [footer.replace('pass 7','pass 6'),footer.replace('skipped 0','skipped 1'),footer+'more'])
+    await f.output(passing+suffix);
+  assert.equal(f.calls.filter(c=>c==='classify').length,3);
+});
+
+test('short Git status groups paths reversibly, never hides entries or falls back to lossy grouping', async t => {
+  const f = fixture(t);
+  f.configure('auto');
+  const rows = Array.from({length:100},(_,i)=>[' M','M ',' D','??','AM'][i%5]+` src/nested/path/file${i}.ts`);
+  rows.splice(40,0,'?? other/',' D project/root.go','M  go.mod');
+  const text = rows.join('\n')+'\n';
+  for (const command of ['git status --short','git status -s']) {
+    const input = {command};
+    const result = await f.output(text,{input});
+    const output = result.structuredContent.output.split('\n[Original:')[0];
+    let prefix = '';
+    const decoded = output.split('\n').flatMap(line=>{
+      if (!line) return [line];
+      if (line.startsWith('Dir: ')) { prefix = line.slice(5).replace(/^\.\//,''); return []; }
+      return [line.slice(0,3)+prefix+line.slice(3)];
+    });
+    assert.equal(decoded.join('\n'), text);
+    for (const unusual of ['UU both.go','R  a -> b','?? "a b"','?? a\0b','?? ./x'])
+      assert.equal(await f.output(text+unusual,{input}),undefined);
+    assert.equal(await f.output(text,{input,parentToolCallId:'nested'}),undefined);
+    assert.equal(await f.output(text,{input,isError:true}),undefined);
+  }
+  assert.deepEqual(f.calls,[]);
+});
+
+test('no profile and explicit local both leave uncertain output untouched without provider discovery', async t => {
+  const f = fixture(t);
+  for (const configure of [false,true]) {
+    if (configure) f.configure('local');
+    assert.equal(await f.output(passing), undefined);
+    assert.match((await f.output(repeated(7))).structuredContent.output, /5 identical lines omitted/);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.notices, []);
 });

@@ -1,8 +1,8 @@
 import { batteryCases, batteryReport, quantileCases, quantileReport, type QuantileRow } from './battery-benchmark.ts';
 import type { ClassifierContext, ClassifierResult } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { routeQuestions } from '../../flow/routing.ts';
-import { levels } from '../../flow/task-profile.ts';
+import { intentQuestion } from './fresh-routing.ts';
+import { levels } from './task-profile.ts';
 import { classifiers, probeClassifier } from '../../extensions/lib/classifier.ts';
 import { validation } from './task-cases.ts';
 import { intent } from './task-benchmark.ts';
@@ -15,7 +15,7 @@ const ru = {type:'choice' as const, instructions:'Что просит сдела
 }};
 const {verify, ...rest} = ru.criteria;
 const taskQuestions = {
-  base: routeQuestions(false).intent,
+  base: intentQuestion,
   ru, reordered: {...ru,criteria:{verify,...rest}},
   simple: {type:'choice' as const, instructions:'How difficult is this task?', criteria:Object.fromEntries(levels.map(v => [v,v]))},
 };

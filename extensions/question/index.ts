@@ -7,14 +7,14 @@ import { emitNeedsInput } from "../lib/needs-input.js";
 
 const PARAMETERS = Type.Object({
   questions: Type.Array(Type.Object({
-    question: Type.String({ description: "The question to ask" }),
-    header: Type.Optional(Type.String({ description: "Short tab label, e.g. Scope or Priority (defaults to Q1)" })),
+    question: Type.String(),
+    header: Type.Optional(Type.String()),
     options: Type.Optional(Type.Array(Type.Object({
-      label: Type.String({ description: "Option label; put the recommended choice first and suffix it with (Recommended)" }),
-      description: Type.Optional(Type.String({ description: "What the option means or costs" })),
-    }), { description: "Authored choices; 'Type your own answer' is always appended" })),
-    multiSelect: Type.Optional(Type.Boolean({ description: "Allow selecting several options (Space toggles)" })),
-  }), { description: "One to four questions answered in one dialog" }),
+      label: Type.String(),
+      description: Type.Optional(Type.String()),
+    }))),
+    multiSelect: Type.Optional(Type.Boolean()),
+  })),
 }, { additionalProperties: false });
 
 function errorResult(message: string, questions: Question[] = []) {
@@ -27,12 +27,10 @@ export default function question(pi: ExtensionAPI) {
     name: "question",
     label: "Question",
     executionMode: "sequential",
-    description: "Ask the user one to four multiple-choice questions in a terminal dialog and get their answers back. Use when guessing would waste work: ambiguous requirements, preferences, implementation choices.",
-    promptSnippet: "Ask the user structured questions instead of guessing",
+    description: "Ask 1–4 questions. Put recommended option first; free text is automatic.",
+    promptSnippet: "Clarify decisions only the user can make",
     promptGuidelines: [
-      "Use question for decisions that the user should make; do not ask about things you can verify yourself.",
-      "Give each question 2-4 concrete options with descriptions, recommended first and labelled (Recommended); a free-text answer is always available.",
-      "Ask at most four questions at once, and put independent questions in the same call rather than interrupting repeatedly.",
+      "Check facts first. Group decisions; describe 2–4 options each. Label first (Recommended).",
     ],
     parameters: PARAMETERS,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

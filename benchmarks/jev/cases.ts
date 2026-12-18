@@ -1,4 +1,4 @@
-import type { Feature } from '../../extensions/lib/classifier-config.ts';
+import type { Feature } from './bench-types.ts';
 
 // Four matched pairs per feature, translated both ways. Only input language
 // changes: the question stays in English like the extension's instructions.

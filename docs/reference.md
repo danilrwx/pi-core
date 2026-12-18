@@ -8,94 +8,55 @@
 
 | Extension | What it does |
 |---|---|
-| [`background-jobs`](../extensions/background-jobs) | `background_job`, `monitor`, and `watch_path`. Slow builds and tests move off the current turn; completion arrives as a message, without polling. Unix process groups, private 8 MiB logs, 30-day retention. |
+| [`background-jobs`](../extensions/background-jobs) | `background_job`. Slow builds and tests move off the current turn; completion arrives as a message, without polling. Unix process groups, private 8 MiB logs, 30-day retention. |
 | [`btw`](../extensions/btw) | `/btw <question>` sends the latest main-session request plus a side question. No tools, no history mutation, 90-second deadline, separate cost status. |
-| [`todo`](../extensions/todo) | `todo_write` plus a persistent panel above the editor. Manual tasks and the current orchestrator stage share a panel. Agent updates never replace the manual list. Press `Alt+T` to collapse the panel. `Ctrl+Shift+Y` or `/todos` opens a scrollable view with full goals, models, dependencies, elapsed time and results. ↑/↓ select an agent, Enter opens details, Esc goes back. Tab jumps between sections. Use `x` then `y` to stop a running chat agent. |
+| [`todo`](../extensions/todo) | `todo_write` maintains a persistent checklist above the editor. The agent is prompted to use it on request or for three or more distinct milestones. Investigating, fixing and testing one bug counts as one milestone. Press `Alt+T` to collapse it. `Ctrl+Shift+Y` or `/todos` opens the details. |
 | [`question`](../extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. |
-| [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, Jev, cache, context and agents (keys 1–9). `/context` and `/cache` open their tabs directly. `/cache warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
+| [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, Jev, cache and context (keys 1–8). `/context` and `/cache` open their tabs directly. `/cache warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](../extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
 
 ### Context and recovery
 
 | Extension | What it does |
 |---|---|
-| [`code-intelligence`](../extensions/code-intelligence) | `lsp` tool and automatic diagnostics. `index` returns a file skeleton with imports, declarations, methods, and line ranges. Tree-sitter first for C, C++, C#, Go, Rust, TS/JS/TSX, Python, Java, Kotlin, Ruby, PHP, Lua, Scala, Swift, Dart, Zig, Elixir, plus JSON/TOML keys, HTML/Vue elements, and CSS rules; then a template-aware indentation extractor for every `.yaml`/`.yml`/`.tpl` (Helm actions, list-item keys and block scalars all handled) and Markdown headings; then LSP `documentSymbols`. |
-| [`output`](../extensions/output) | When bash output is truncated to a tail, reads the beginning of the full log (80 lines / 12 KiB) and puts it before the tail. Labels aborted/timed-out bash and codemode output as partial, preserving the streamed text and exit code 130/124. |
+| [`output`](../extensions/output) | Adds the beginning of long Bash output to the tail. Large source dumps can show a shorter preview with a path to the full result. Labels aborted/timed-out bash and codemode output as partial, preserving the streamed text and exit code 130/124. |
 | [`classifier`](../extensions/classifier) | Select Jev providers, preview decisions and compare models. |
 | [`memory`](../extensions/memory) | Claude-compatible Markdown memory with `MEMORY.md` index, project/global scopes, Claude import, secret-aware auto-memory, and optional Jev classifier recall. |
-| [`workspace`](../extensions/workspace) | Checks read fingerprints before edits. File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoints`, `/rewind`, and a confirmation-gated `checkpoint` tool. |
+| [`workspace`](../extensions/workspace) | Checks read fingerprints before edits. File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoints` and `/rewind` with restore confirmation. |
 
-### Linting and managed plans
+### Linting and tools
 
 | Extension | What it does |
 |---|---|
 | [`golangci-lint`](../extensions/golangci-lint) | Runs `golangci-lint run --fix=false` only for packages containing files the agent actually changed — never the whole module. |
-| [`orchestrator`](../extensions/orchestrator) | `delegate` batches 1–16 analyses or approved worker tasks from chat (three concurrent by default, up to five). Snapshot budgets adapt to scope: 4–24 tool turns per attempt plus a final answer, 60–600 seconds and a shared reported-token limit. `source` accepts local base/head commit IDs or a confirmed GitLab MR number. Agents share a diff index; line checks validate quotes, not claims. `insufficient_skill` can hand off once to the next model. The parent supplies context and can attach up to four successful `bash` text results from this request by exact command (64 KiB inline or up to 4 MiB per verified Pi log, no replay). Agents search and page through attachments and can read selected committed sources via `paths` and `revision`. A blocked task skips only its dependents. The parent can supply new evidence once within the same deadline. Findings are not acceptance evidence. `orchestrate` runs the [bundled controller](../flow/controller.ts) by default. Keep named plans in `flow/` under the Pi agent directory (mode `0700`), or set `FLOW_HOME` to an absolute private directory. Only override `MANAGED_FLOW` with a trusted absolute `controller.ts` path. Use `/agents` for delegation and new plans in this session. `/agents gpt` requires a ChatGPT subscription, not an API key. Explicit plan settings take priority. [Parallel stages](../flow/README.md#параллельная-работа) can make additional model calls; set `"parallel": false` in the plan for a single session per stage. |
+| [`solo`](../extensions/solo) | Keeps `task`, `delegate` and `orchestrate` disabled in interactive sessions, including nested calls. Does not replace the editor or change SDK sessions. |
 
 ---
 
 ## Commands and shortcuts
 
-### Agent modes
-
-In the interactive editor, press Tab on an empty line while idle or select a mode with `/agents mode`. The mode resets to `orchestrator` on a new session or reload. SDK and noninteractive sessions retain their own tool settings.
-
-- `/agents mode planner`: the model reads, asks questions and tracks todos. It cannot launch agents, edit project files or run commands.
-- `/agents mode agent`: work directly with the enabled Pi tools. The model cannot call `task`, `delegate` or `orchestrate`, including through nested tool calls.
-- `/agents mode orchestrator`: the model can read, answer focused questions and delegate work. It cannot use direct edits, shell, background jobs, MCP or codemode. The restriction applies to model tool calls, not manual commands or arbitrary extension code.
-
-**Todo activity.** Running refers to the parent turn. Paused means the turn ended with open items; it does not schedule another turn. Interrupted, Model error and Output limit indicate abnormal stops. The last batch can complete while the plan remains open. Use `/tasks` to inspect pending items and any reported `blockedReason`.
-
-**Task size.** Give each task one result that another agent can check. Keep edits, unit tests and lint together. For a small fix, one worker is enough. For independent acceptance, assign a separate tester or reviewer. Use `dependsOn` to pass the candidate revision. Keep setup, testing, diagnosis and restoration of one environment together.
-
-**Task briefs.** Put common facts in `context`. Keep the objective and main risk in `goal` for model selection. For nontrivial work, add `tasks[].brief`. A brief requires `acceptance` and can include `state`, `evidence`, `constraints`, `approach`, `failure` and `deliverables`. Only the assigned agent receives its brief. Size guidance is advisory. The selected ladder step affects execution guidance, not the contents of the brief.
-
-**External tasks.** Only one worker receives the publication instructions. Infrastructure instructions go to a single tester, or to one worker if there is no tester or publication. When both scopes apply, the tester must depend directly on the publisher. Invalid assignments stop before dispatch. These scopes guide agents and do not sandbox Bash.
-
-**Native Pi sessions.** In chat, the parent can call `delegate` with `access: {}`, a short context and a task graph. The orchestrator starts agents in a registered worktree without a batch dialog. Pi requires a trusted project for execution. Workers and testers use Bash, CodeMode, direct edits and task-local background jobs. Testers are instructed to edit tests and fixtures, not the implementation. Explorers and reviewers get only read, grep, find and ls. Trusted sessions load project instructions and installed skills, not parent history, arbitrary extensions, MCP servers or recursive delegation.
-
-This is not a sandbox: tools can access files outside the checkout, and shell runs with your account's permissions. The parent must specify authorized publication and infrastructure operations in `access.publish` and `access.infrastructure`. These restrictions are instructions, not enforced network or file isolation. Inspect live changes even after cancellation. For untrusted input prefer snapshot review.
-
-**Reuse.** Native results list `native.agents`. For a related follow-up, pass the returned ID as `tasks[].agent` with a new objective. Keep the same role, registered worktree, preset and external scopes. Supply current authorization again. Pi retains history and uses its own compaction. Provider cache hits are not guaranteed. Each assignment gets fresh jobs, cancellation and usage accounting. Omit the ID for independent judgment or a different scope. A missing or incompatible ID stops dispatch instead of silently starting another agent.
-
-Use `/agents sessions` to inspect active, idle and waiting agents. To close idle or waiting agents, the parent sends only `context`, `tasks: []` and `close: [agent IDs]`. The parent keeps at most 16 inactive sessions in memory for up to one hour. Reload, shutdown, failure or cancellation releases the affected sessions. Snapshots and managed stages do not reuse sessions.
-
-Native reports accept a single JSON object, optionally fenced. Prose and malformed replies block dependencies. A bounded, unverified excerpt is available for clarification with the same agent. Invalid optional evidence fields are omitted and flagged (`evidenceOmitted`); valid fields survive. Neither a report nor its format implies acceptance. Snapshot and managed responses still require plain JSON.
-
-Agents can report bounded evidence: revision, changes, checks, artifacts, failed approaches, remaining work and risks. Direct dependencies receive those claims, not permission to act. Repeated reads, commands and errors are advisory. A stall flag does not trigger a retry or a model switch.
-
-Each new `delegate` call gets a fresh token budget; `resume` shares the original one. Subscription cache reads count in usage and the panel but not against this limit. API calls still count all tokens.
-
-Tasks in a shell-capable batch run sequentially per worktree. Independent local tasks can specify different existing registered roots with `tasks[].worktree`. Per-task roots exclude external scopes and one-use `resume`. Each agent has 20–56 tool turns plus a final answer. A batch has 15–60 minutes and up to 3 million reported tokens. Each child can start up to 16 jobs, four at once. Jobs stop at the end of each assignment. A blocked task skips its dependents, not independent work. Agents return `needs_decision` with a specific request to the parent. For a local-only batch the parent can answer once via `resume`, `tasks: []` and a decision in `context` within the same request and budget. Only unfinished tasks run. The waiting agent receives the decision in its original session. For publication or infrastructure, the parent supplies an exact user quote in `access.authorization` from this branch. The check verifies the source, not whether the quote authorizes a particular action. The parent must respect later restrictions and ask in chat for missing authority. Inspect external results before continuing; never replay an uncertain action.
-
-**Snapshot alternative.** Without `access`, `delegate` accepts workers with an exact `write` list. One batch uses one existing Git worktree of the same repository (default: current repository root). Each of the 1–16 writable paths has one owner. Use clean source files or new files, up to 64 KiB each. Do not mix workers with review sources or continuations. Extra `paths` provide read access to selected committed files at that worktree's HEAD.
-
-The confirmation grants access to the named files and permission to apply the team's changes. Workers edit in memory. A dependent reviewer can read the staged candidate. A blocked or failed task prevents application of the batch. Pi checks HEAD and assigned paths again before applying edits. It does not stage a Git commit or create a Pi checkpoint. Inspect the worktree if application fails. For already modified files use trusted native delegation or `agent` mode.
-
-Optional `checks` run after application and a second confirmation: up to four `node --test test/example.test.ts` or `go test ./pkg` commands with explicit paths. Only approve trusted code. Tests run as your user, not in a sandbox. Failed or declined tests leave applied edits in place and the result incomplete. Agent reports are not proof that tests passed.
+**Todo activity.** Running refers to the current turn. Paused means the turn ended with open items; it does not schedule another turn. Interrupted, Model error and Output limit indicate abnormal stops. Use `/tasks` to inspect pending items and any reported `blockedReason`.
 
 ### Commands
 
 | Command | Extension | Purpose |
 |---|---|---|
-| `/jobs` | background-jobs | List jobs and file watches; choose one to stop. |
-| `/agents [name]` | orchestrator | Choose a preset for delegation and new plans in this session. Use `/agents status` to see the preset, parent and concurrency. `/agents settings` limits chat delegation to 1–5 concurrent agents (managed plans: at most 3); `/agents usage` opens the Agents tab. Use `/agents model [provider/id]` to select and confirm one model for this session without saving it. `new`, `edit` and `delete` open the builder. Save 1–5 models in `flow-presets.json` under the Pi agent directory. A single model handles every difficulty without thresholds. Each step pins a provider and model. OpenAI and Codex require a subscription; other providers may bill per call. Custom routes never fall back to the chat model. |
+| `/jobs` | background-jobs | List jobs; choose one to stop. |
 | `/output show <id>` | output | Open a recent unfiltered result. |
 | `/btw <question> \| cancel` | btw | Ask a side question, or cancel the active one. |
-| `/todos [clear \| collapse \| expand]` | todo | Show the full list and agent progress. `/tasks` is an alias for `/todos`. Clearing the panel does not cancel work. |
-| `/jev feature NAME auto \| shadow \| on \| off [ORDER]` | classifier | Override one feature, optionally pinning its providers. |
+| `/todos [clear \| collapse \| expand]` | todo | Show the checklist and current status. `/tasks` is an alias for `/todos`. Clearing the panel does not cancel work. |
+| `/jev feature NAME local \| auto \| shadow \| on \| off [ORDER]` | classifier | Override one feature, optionally pinning its providers. |
 | `/jev [status \| auto \| pin \| provider/model,...]` | classifier | Select a classifier and save the order for future sessions. |
-| `/memory [add \| rule \| stats \| feedback \| migrate preview \| search \| forget \| clear \| list \| import \| auto \| review \| jev]` | memory | Manage long-term memory. |
+| `/memory [add \| rule \| lesson \| history \| lessons \| preview \| stats \| feedback \| migrate preview \| search \| forget \| clear \| list \| import \| auto \| review \| jev]` | memory | Manage long-term memory. |
 | `/checkpoints [status \| list \| restore \| on \| off]` | workspace | Manage code snapshots. |
 | `/rewind` | workspace | Restore code and optionally rewind the conversation tree. |
-| `/output [status \| auto \| shadow \| on \| off]` | output | Review or apply classifier suggestions for repetitive shell output. |
+| `/output [status \| local \| auto \| shadow \| on \| off]` | output | Review or apply classifier suggestions for repetitive shell output. |
 | `/cache [clear]` | usage | Open tab 7 or clear this session’s cache history. |
 | `/cache warming [status \| on \| off]` | usage | Cache-warming policy and budget. |
-| `/usage [session \| today \| week \| month \| all \| jev \| cache \| context \| agents]` | usage | Switch tabs with `1`–`9` or the arrow keys. |
+| `/usage [session \| today \| week \| month \| all \| jev \| cache \| context]` | usage | Switch tabs with `1`–`8` or the arrow keys. |
 | `/guards [status \| on \| off]` | workspace | Enable or disable stale-read protection. |
 | `/notify [on \| off \| status]` | notify | Terminal notifications. |
 | `/lint [status \| on \| off] [project \| global]` | golangci-lint | Manage the lint hook. |
-| `/lsp` | code-intelligence | LSP status and hook mode. |
 | `/context` | usage | Open tab 8: context, active tools and skills. |
 
 ### Shortcuts
@@ -110,32 +71,38 @@ Optional `checks` run after application and a second confirmation: up to four `n
 
 ### Jev routing
 
-Jev is the only classifier. It checks eligible output, background events, memory, skill suggestions and ambiguous orchestrator plans. The chat model does not change. Use `/jev status` to inspect the effective policy for each feature.
+`local` is the default for both features. It uses deterministic filters and keyword recall, not a local model. Selecting a provider alone does not enable Jev. Existing explicit modes are honored. Use `/jev feature memory auto` or `/jev feature output auto` to opt in separately; replace `auto` with `local` to return to local processing. Even a preview can incur a charge.
 
-- `/jev pin` pins one available Jev model for all five features. You can also select an exact `provider/model` in `/jev`. A pin never switches providers.
-- `/jev auto` restores the default provider order: OpenRouter, then Flant. Missing credentials and unregistered models are skipped. For output, background and orchestrator checks, only HTTP 402 permits switching providers after dispatch. A timeout or invalid answer leaves ordinary behavior intact.
+Jev is the only classifier. It checks eligible output and memory candidates. The chat model does not change. Use `/jev status` to inspect the effective policy for each feature.
+
+- `/jev pin` pins one available Jev model for both features. You can also select an exact `provider/model` in `/jev`. A pin never switches providers.
+- `/jev auto` restores the default provider order: OpenRouter, then Flant. Missing credentials and unregistered models are skipped. For output checks, only HTTP 402 permits switching providers after dispatch. A timeout or invalid answer leaves ordinary behavior intact.
 - Settings are written atomically to `~/.pi/agent/classifier.json`. Credentials stay in Pi. A minimal configuration is `{"order":["openrouter","flant"],"threshold":0.8,"timeoutMs":2500}`. Invalid settings disable inference. Retired CPU-only profiles must be replaced explicitly; a trailing obsolete fallback is ignored.
 
-Memory and skills use the first available Jev in the configured order without a separate prompt. They never resend a request to another provider, even on HTTP 402. A feature-specific order overrides the global order unless a model is pinned. Older profiles still load; Pi ignores `privateFallback` and removes it on the next settings save. To disable a feature, use `/jev feature memory off`, for example.
+When enabled, memory uses the first available Jev in the configured order without a separate prompt. It never resends a request to another provider, even on HTTP 402. A feature-specific order overrides the global order unless a model is pinned. Older profiles still load; Pi ignores `privateFallback` and removes it on the next settings save. To disable a feature, use `/jev feature memory off`, for example.
 
-In `auto`, the first valid answer for each feature and policy in this process is a preview. Later eligible decisions can apply. Use `/jev feature NAME shadow` to keep previewing, `on` after reviewing a successful preview, or `off` to disable. The orchestrator also requires a trusted plan with `jev.allow_public_hint: true` and an ambiguous request. Without an explicit plan mode, it previews the Q80 difficulty estimate. Applying a suggestion requires a reviewed plan; Jev cannot grant permissions. See [flow](../flow/README.md).
+In `auto`, the first valid answer for each feature and policy in this process is a preview. Later eligible decisions can apply. Use `/jev feature NAME shadow` to keep previewing, `on` after reviewing a successful preview, or `off` to disable. Jev cannot grant permissions. Older `features.orchestrator` and `features.skills` entries are ignored.
 
 ### Memory and retrieval
 
-- Use `/memory rule When packaging the desktop app => Include the offline dictionary` to save a project rule. The memory tool accepts `{ "action": "add", "trigger": "When packaging the desktop app", "lesson": "Include the offline dictionary" }`. The condition (up to 240 characters) is stored in Markdown front matter and the lesson in the body. Ordinary notes need no migration. Manual search covers both fields.
-- Memory ranks candidates before asking Jev. For conditional notes, the provider receives the query and condition, not the lesson. Shadow mode keeps ordinary keyword results.
+- Auto-memory is on by default. Say “No, use pnpm instead of npm” or “Для проверки Go теперь используй make test” in chat. After the turn settles, Pi derives the topic locally and saves a project version. A later correction with the same topic replaces the active value. No IDs, approval or classifier calls are needed for these patterns. The package-manager topic also matches common dependency installation prompts.
+- This is a conservative English/Russian pattern matcher, not semantic merging. Short explicit conventions without a recognized topic can become ordinary notes. Other ambiguous statements are skipped. Questions, temporary exceptions, multi-line input, detected secrets, aborted turns and dismissed question forms are excluded from this capture. Existing notes are not merged. Use `/memory auto off` for the session or `PI_MEMORY_AUTO=0` to disable this hook. Recall remains active.
+
+- Use `/memory rule When packaging the desktop app => Include the offline dictionary` to save a project rule. The condition (up to 240 characters) is stored in Markdown front matter and the lesson in the body. Ordinary notes need no migration. Manual search covers both fields.
+- `/memory lesson package manager => Use pnpm.` saves a versioned project lesson. Repeat with the same topic to replace the active value. Case and repeated spaces in topics do not distinguish versions. `/memory history package manager` shows active and superseded revisions. An identical value is a no-op. The history is stored locally in the same Markdown file, not sent to recall. Manual `/memory forget <id>` and `/memory clear project` remove the history too. Existing notes and ordinary rules are separate; they are not migrated or superseded by topic.
+- If exactly one versioned topic matches all its significant words in the prompt, Pi uses that active lesson locally, even with Jev off. Otherwise normal recall applies. Use specific topics. This matches words, not intent or negation.
+- Automatic recall ranks whole-word matches by overlap, then description and tag hits, then recency. A single ordinary note with two or more matching terms and no matching rules stays local. A single exact rule with at least two matching terms can also run locally, even with Jev off, unless shadow mode is selected, another note has two or more hits, or phase and negation checks fail. This is a lexical heuristic. For conditional notes, the provider receives the query and condition, not the lesson. Shadow mode keeps ordinary keyword results.
 - Memory ranks all notes locally, evaluates up to 12 summaries and injects at most five notes within 4,000 characters. `/memory review [query]` suggests maintenance without editing notes.
-- `/memory stats` counts notes actually added to the prompt, not successful use. Record explicit feedback with `/memory feedback project/<id> useful` or `/memory feedback global/<id> miss`. Three misses with no positive votes flag a note as possibly stale. Eight recalls without votes mean unverified, not stale. Nothing is archived or deleted automatically. Each scope stores up to 500 counters and hashes in a private `.usage.json` file. Edited notes start with new counters.
+- `/memory lessons` inspects the last 500 entries on this branch locally. It shows at most eight distinct candidates: short English or Russian user corrections and simple checks that failed, then passed after a successful edit or write in a separate assistant response. Recovery is a review signal, not a causal explanation. Shell arguments and outputs are not displayed. For simple npm, pnpm, yarn and bun preferences it flags possible conflicts and shows the last observed successful package command in that turn, not proof of compliance. Exact duplicates of unconditional notes are skipped. The preview itself never writes. Automatic capture processes the latest user statement only, not the history or recovery signals.
+- After reviewing a correction, `/memory lessons jev <id>` sends **the displayed correction text** to the configured memory classifier for two advisory scores (correction and future usefulness). Do not select private text. The command rejects recovery IDs, unreviewed candidates and disabled memory classification. It sends no surrounding conversation, tool output or stored notes. The advisory thresholds are 0.80 for capture and 0.70 for usefulness. Existing auto-memory for explicit requests is separate.
+- `/memory lessons merge <id> <topic>` compares a reviewed correction with the active version. After interactive confirmation Jev receives both displayed texts, not older versions. Its verdict is advisory. `/memory lessons save <id> <topic>` explicitly saves the reviewed correction locally, without Jev. No correction is promoted automatically.
+- `/memory preview --shared [query]` also simulates using the primary Git worktree's project notes instead of this directory's notes. Only the local preview reads them; no migration, shared writes or change to normal recall.
+- `/memory preview [query]` simulates recall locally on one query or the last 20 user prompts in the current branch. It compares ordinary keyword fallback (not live Jev) with up to three short, unconditional `stable`-tagged notes (240 characters each) once, plus up to three dynamic matches per prompt. Dynamic selection matches condition terms or words in titles, tags and bodies. Repeated text is skipped within the sample, assuming no compaction. It uses today's notes, shows IDs for the last five prompts and does not change prompts, notes or counters. Fewer matches do not prove better recall.
+- `/memory stats` counts notes actually added to the prompt, not successful use. For one recalled versioned package preference such as “Use pnpm.”, the last turn also shows the last observed successful simple package command. This is not a feedback vote. Record explicit feedback with `/memory feedback project/<id> useful` or `/memory feedback global/<id> miss`. Three misses with no positive votes flag a note as possibly stale. Eight recalls without votes mean unverified, not stale. Nothing is archived or deleted automatically. Each scope stores up to 500 counters and hashes in a private `.usage.json` file. Edited notes start with new counters.
 - `/memory migrate preview` locally suggests condition/lesson pairs for unambiguous single-line English or Russian notes, showing up to eight examples. It skips existing rules and secret-like text, contacts no provider and writes nothing. Check each suggestion before saving a rule manually.
-- Skill suggestions send up to four visible skill names, descriptions and matching terms from those descriptions, never the raw prompt. Explicit skill selections bypass suggestions.
-- Routine monitors send only counts for up to 40 recognized heartbeat or unfinished progress lines. Explicit watches, terminal events, dropped lines and unfamiliar output pass through unchanged.
-- `/usage` → 6 shows calls, errors, applied decisions, latency, characters saved and avoided wakeups. Missing costs are unknown, not zero.
+- `/usage` → 6 shows calls, errors, applied decisions, latency and characters saved. Missing costs are unknown, not zero.
 
-### Agent spending
-
-After a managed run, Pi displays a summary. Open `/usage` → `9` for the current branch. Each child session has one row, including planning and synthesis. Tool follow-ups count as additional model calls. Pi persists usage records without prompts or replies. The first five tabs also include these records; do not add them twice. Older runs without records are not reconstructed.
-
-The comparison uses each call’s uncached input, output, cache reads and writes at both models’ catalog rates at execution time. Provider-reported charges appear separately. A difference is not a measurement of how many tokens a solo run would use. Missing rates or subscription billing suppress the comparison. Parent chat and Jev are outside this calculation.
+The usage totals still include recorded costs from historical delegated sessions.
 
 ### Synthetic checks
 
@@ -147,11 +114,42 @@ The [Jev benchmarks](../benchmarks/jev/) load only when requested. `/jev benchma
 - `/jev benchmark battery [PROVIDER [FIRST]]` tests 40 synthetic tasks (four per language and difficulty). Each request shares one public hint across ten questions. Mu rescales a four-level score; Distill maps the winning step and mistake cost. Both are approximations, not upstream policies. Expected and quantile (75th percentile) use the five-way choice distribution, not score confidence. Hybrid combines flags and local rules. Exact and within-one counts use rounded predictions; MAE uses unrounded values. Expert FN and FP count missed and spurious top-level assignments. Same confirmation and continuation rules as below.
 - `/jev benchmark prompts [PROVIDER [FIRST]]` compares the original routing question, Russian wording and the same Russian options in a different order. It also checks five difficulty levels and compares two blocker prompts. These are frozen experiments, not live routing policy. The 200 task hints and 60 blocker hints are synthetic. The first configured Jev model is used unless overridden. Confirmation allows up to 260 requests without retries or fallback. `FIRST` is a one-based start index. If a call times out, skip its index rather than retrying it. External benchmark calls have a timeout of at least 15 seconds. Only complete responses are scored. A missing provider charge is not a zero cost.
 
+### Reading large files
+
+With all four standard editing tools visible, Pi-core shortens the default Pi prompt. On Responses, it also shortens the stock descriptions of `codemode` and `tool_search` when present, without changing their grammar, parameters or availability. For simple outputs the prompt asks the model to validate the content before writing instead of rereading it just to confirm the write. It does not suppress reads, tests or explicit verification requests. Custom prompts, project instructions, skills, memory and extension rules remain in place.
+
+For the same stock prompt, Pi-core renders the visible skill catalog as one JSON array per line: name, full description and absolute file path. It preserves order and leaves the SDK registry, manual-only skills, slash commands, skill files and custom skills sections alone. Skill selection does not call Jev.
+
+In `local`, `auto` or `on`, an unbounded top-level `read` of supported source, data and log files returns a preview when the native text result reaches 16 KiB. It shows up to 80 complete lines within 4,096 UTF-16 code units. Use the suggested offset to continue or `offset=1` for the native first page. Explicit ranges, single oversized first lines, documentation and skill directories bypass the preview. This is local pagination, not a Jev decision. `/output off` or `/output shadow` restores native reads.
+
+Find an exact declaration first (for example, `rg -n -A 9 '^func QuotaRemaining\(' quota.go`), then use `read` with an offset and limit. For Go references, run `gopls references file.go:line:column` if installed. Pi-core no longer starts language servers. The independent Go lint hook remains available.
+
 ### Output filtering
 
-The output filter defaults to `auto`. Use `/output shadow` for manual review and `/output on` after a successful preview. The classifier gets counts, not commands or log text. Automatic LSP reports can group repeated messages while retaining every position. Explicit LSP calls are unchanged.
+`/usage` shows UTF-8 bytes removed by local filters in this process for the current session, by category (up to 64 sessions). It counts only applied reductions, including the space used by recovery notices. For spooled source previews the baseline is Pi’s native tail, not the full file. Retrievals do not reverse these counters. These are not provider tokens or billing savings.
 
-Only successful, complete, top-level bash results with at least 512 characters of potential savings qualify. The filter can collapse consecutive identical lines and increasing percentage updates. For simple test, build and install commands it also recognizes passing Go, Node and Rust test lines, Cargo and CMake build steps, successful npm, Go and Cargo downloads, npm timings and selected Cargo fingerprint traces. Additional candidates include git status, repeated lint findings, healthy kubectl/Helm output and successful CI steps. Generated diff lines qualify only with an explicit trailing `# overview` on `git diff`. Use `/output show <id>` for the last 12 shortened bash results in this session (memory only, 30 minutes). Other diagnostics stay visible. A single classifier request asks separately about each detected category. Each approved run keeps its first and last lines and an omission count. Low-confidence categories stay intact. A failed or incomplete response preserves the entire result. It never rewrites commands. Use codemode for exact programmatic output.
+`/output status` shows top-level text bytes at the filter, by tool and session. Counts include errors and original retrievals, not images or nested calls. The token estimate divides UTF-16 code units by four. It is not a provider token count or a billing estimate. The last assistant response on the current branch and process-wide Jev output counters are shown separately when available. Bash previews exclude the recovery notice; applied totals include it. The last 64 sessions are held in memory. Repeat detection is shadow-only: within one agent turn it compares hashes of identical unpaginated reads and searches of at least 2,000 bytes. A separate shadow counter matches nonblank lines by path, one-based position and content, including paginated reads (up to 8,192 hashes per turn). Line overlap excludes line separators and may overlap the repeat counter. Neither metric reduces the totals. The filter never removes a read or rewrites history.
+
+For `grep`, the filter can group adjacent matches by file before they enter the conversation. It keeps every line number and the exact matched text. It skips context lines, explicit limits, ambiguous paths and truncated output. `local` groups reversible matches immediately. `auto` and `shadow` only measure potential savings. `/output on` enables grouping after a preview in the same session for that tool and scope. `/output off` disables it.
+
+`/cache` compares fingerprints of successive provider requests. A changed prefix, model, tools or settings can explain a drop in cache reuse but does not prove a cache miss. The diagnostic retains hashes, not prompts.
+
+The output filter defaults to `local`, which leaves ambiguous output untouched. In `local`, `auto` and `on`, these local rules run without waiting for a Jev preview:
+
+- When the only eligible groups are identical consecutive lines or increasing percentage updates, Pi keeps the endpoints and counts the omitted lines. It preserves protected diagnostics and applies the same literal checks as the classifier path. Local reductions do not count as Jev samples.
+- Plain `git status -s` and `git status --short` group adjacent paths under `Dir:` headings. Each row retains both Git status columns and the basename in order. Unsupported records (including conflicts, quoted paths and renames) or savings below 512 characters leave the whole result intact. These commands never fall back to omitting entries.
+- If build steps are the only eligible category, Pi groups recognized compilation lines locally. Warnings and other unmatched lines stay visible.
+- When passing tests are the only eligible category, a complete list of successful Go package results or a Node spec summary with all tests passing can be shortened locally. The first and last results, counts, diagnostics and summary remain visible. Mixed categories can use Jev when enabled.
+- Simple `rg -n` searches (optionally `-w`) can group adjacent `path:line:text` matches under a `File:` heading. Each row must reconstruct exactly, including whitespace. This requires at least 2,000 UTF-16 code units and 512 saved before the recovery notice. Pipelines, context, nested calls and truncated results bypass grouping.
+- Plain `cat` commands for large source files (including simple sequences with `rg`, `ls` or `pwd`) can show the first 80 and last 40 lines instead. The preview needs at least 16,384 UTF-16 code units and compact endpoints. For complete results use `/output show`; for output already truncated by Pi, use the full output path in the notice. This second preview happens before the byte meter. Nested tool calls, failed commands and pipelines bypass source previews.
+
+Use `/output shadow` for manual review and `/output on` after a successful preview. The classifier gets counts, not commands or log text.
+
+For run grouping, only successful, complete, top-level Bash results with at least 512 characters of potential savings qualify. For simple test, build and install commands it also recognizes passing Go, Node and Rust test lines, Jest and Vitest suite summaries, Cargo and CMake build steps, successful npm, Go and Cargo downloads, npm timings and selected Cargo fingerprint traces. Additional candidates include git status, repeated lint findings, healthy kubectl/Helm output and successful CI steps. Generated diff lines qualify only with an explicit trailing `# overview` on `git diff`. Use `/output show <id>` for the last 12 shortened bash results in this session (memory only, 30 minutes). Other diagnostics stay visible. With Jev enabled and other eligible categories present, one classifier request asks separately about each detected category, including any repeats or progress. Each approved run keeps its first and last lines and an omission count. Low-confidence categories stay intact. A failed or incomplete response preserves the entire result. It never rewrites commands. Use codemode for exact programmatic output.
+
+Before returning a shorter Bash result, the filter checks recognized diagnostics, codes, versions and lint locations. This is a heuristic, not a guarantee of equivalent meaning. Grouped grep results must reconstruct the original exactly. Failed checks keep the original text.
+
+After the first successful Bash reduction, Pi activates `output_read` for this session if allowed. It is model-only, not callable from nested tools. The model can call `output_read` with the Bash result ID, a one-based `start` and `limit` (default 40, maximum 100), or a case-sensitive literal `search`. Each page is at most 12 KiB. Follow the returned line and column to continue. Bash must still be active and the matching result must remain visible in the current branch after context edits and compaction. The tool does not rerun commands. Retrieved text becomes part of the conversation; expiring the in-memory original does not erase it from chat history.
 
 ## Environment
 
@@ -200,9 +198,9 @@ npm ci --ignore-scripts
 pi install "$PWD"
 ```
 
-The default manifest loads 13 extensions.
+The default manifest loads 12 extensions. On Unix with stock Pi settings, the initial tools are `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`. Other packages and `defaultTools` can change this set. Memory and checkpoint management use commands rather than model tools.
 
-> **Requirements:** pi `>= 1.10.0`, Node `>= 22.19.0`, and a Unix host for background jobs. `golangci-lint` and LSP servers are optional — each only matters when its extension is used.
+> **Requirements:** pi `>= 1.10.0`, Node `>= 22.19.0`, and a Unix host for background jobs. `golangci-lint` is optional.
 
 ---
 
@@ -212,19 +210,17 @@ The default manifest loads 13 extensions.
 pi-core/
 ├── benchmarks/jev/          synthetic classifier checks
 ├── extensions/
-│   ├── background-jobs/     jobs, monitors, path watches
+│   ├── background-jobs/     background commands and exit notifications
 │   ├── workspace/           stale-read checks, snapshots and rewind
-│   ├── code-intelligence/   LSP + tree-sitter + regex skeletons
 │   ├── memory/              Claude-format memory and Jev recall
 │   ├── usage/               local /usage panel
 │   └── ...                  one directory per feature
-├── flow/                    managed plans, routing and evidence
 ├── licenses/                third-party license texts
 ├── scripts/third-party.mjs  offline lock verification
 ├── skills/                  local skill definitions
 ├── test/                    Node test runner suites
 ├── third-party.lock.json    SHA-256 inventory of vendored files
-├── vendor/                  pinned WASM grammars
+├── vendor/                  pinned Bash grammar
 ├── THIRD_PARTY.md           provenance and upstream commits
 └── package.json
 ```
@@ -237,18 +233,18 @@ From the checkout, after `npm ci --ignore-scripts`:
 
 ```sh
 npm run test:agent-features
-npm run test:flow
+npm run test:jev
 npm run typecheck:agent-features
-npm run typecheck:flow
+npm run typecheck:jev
 npm run third-party:check
 ```
 
-The two test scripts overlap on orchestrator tests. Neither requires live model calls.
+Neither suite requires live model calls.
 
 ## Limits and non-goals
 
 - These extensions run with **your user privileges**. They are not an OS sandbox.
-- Background jobs and monitors check the shell command before starting. This check is not a sandbox. Jobs belong to the Pi process. They survive `/reload`, but not quitting pi. Use systemd or tmux for daemons.
+- Background jobs check the shell command before starting. This check is not a sandbox. Jobs belong to the Pi process. They survive `/reload`, but not quitting pi. Use systemd or tmux for daemons.
 - Checkpoints cover `edit` and `write`. Changes made through `bash`, MCP, or another editor are not automatically reversible.
 - `read-watch` detects that a file changed, not who changed it. It is not a lock and not a full multi-agent coordination layer.
 - `/usage` uses persisted chat usage and process-local classifier counters. It does not invent subscription limits, and it does not include unrecorded tool costs.

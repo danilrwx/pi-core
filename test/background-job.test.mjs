@@ -558,7 +558,6 @@ test("names are per Pi process: another process's job of the same name neither b
     cwd,
     ownerPid: holder.spawned.pid,
     startedAt: new Date().toISOString(),
-    watch: "exit",
   });
   await core.writeJob(otherJob("shared"), registryRoot);
   await core.writeJob(otherJob("theirs"), registryRoot);
@@ -780,36 +779,22 @@ test("stop reports SIGTERM when the group ends in time", async (t) => {
   assert.equal(stopped.gone, true);
 });
 
-test("a lines job hands stdout to the caller and appends stderr to the log", async (t) => {
+test("stdout and stderr share the private log and the job records its session", async (t) => {
   const { cwd, registryRoot } = await ctx();
-  let stdout = "";
   let closed;
   const job = await core.startJob({
-    cwd,
-    registryRoot,
-    name: "lines",
-    watch: "lines",
-    sessionId: "session-1",
-    description: "lines test",
+    cwd, registryRoot, name: "streams", sessionId: "session-1",
     command: "echo out-1; echo err-1 >&2; echo out-2",
     spawnCommand: (opts) => {
       const result = core.spawnDetached(opts);
-      // Read at once: Node discards the unread stdout of a child that has exited.
-      result.handle.stdout.setEncoding("utf8");
-      result.handle.stdout.on("data", (chunk) => (stdout += chunk));
       closed = new Promise((resolve) => result.handle.once("close", resolve));
       return result;
     },
   });
   t.after(() => reap(job));
   await closed;
-
-  assert.equal(stdout, "out-1\nout-2\n");
-  assert.equal(await readFile(job.log, "utf8"), "err-1\n");
-  const record = await core.readJob(registryRoot, "lines");
-  assert.equal(record.watch, "lines");
-  assert.equal(record.sessionId, "session-1");
-  assert.equal(record.description, "lines test");
+  assert.deepEqual((await readFile(job.log, "utf8")).trim().split("\n").sort(), ["err-1", "out-1", "out-2"]);
+  assert.equal((await core.readJob(registryRoot, "streams")).sessionId, "session-1");
 });
 
 test("the log is opened for append, so a second writer does not overwrite the child", async (t) => {
@@ -872,13 +857,13 @@ test("the end is recorded at exit, with the code and a stop reason written befor
   assert.deepEqual((await core.readJob(registryRoot, "exits")).end, end);
 
   const stops = ends();
-  const stopped = await core.startJob({ cwd, registryRoot, name: "expires", command: "sleep 30", onEnd: stops.onEnd });
+  const stopped = await core.startJob({ cwd, registryRoot, name: "stops", command: "sleep 30", onEnd: stops.onEnd });
   t.after(() => reap(stopped));
-  await core.stopGroup(stopped, { reason: "expired" });
+  await core.stopGroup(stopped, { reason: "stopped" });
   const result = await stops.ended;
   assert.equal(result.end.signal, "SIGTERM");
-  assert.equal(result.end.reason, "expired");
-  assert.equal((await core.readJob(registryRoot, "expires")).end.reason, "expired");
+  assert.equal(result.end.reason, "stopped");
+  assert.equal((await core.readJob(registryRoot, "stops")).end.reason, "stopped");
 });
 
 test("stopJob records its reason in the end, and the final record keeps it only there", async (t) => {
@@ -931,7 +916,7 @@ test("each run of a name has its own log file, which a process left by an earlie
   assert.equal(await readFile(b.log, "utf8"), "b-out\n");
 });
 
-test("the first accepted stop reason stands", async (t) => {
+test("a concurrent stop without a reason preserves the recorded stop", async (t) => {
   const { cwd, registryRoot } = await ctx();
   const { ended, onEnd } = ends();
   const job = await core.startJob({ cwd, registryRoot, name: "first-reason", command: STUBBORN, onEnd });
@@ -939,8 +924,8 @@ test("the first accepted stop reason stands", async (t) => {
   await ready(job);
   const stop = core.stopGroup(job, { reason: "stopped", graceMs: 300 });
   await delay(50);
-  const deadline = core.stopGroup(job, { reason: "expired", graceMs: 300 });
-  await Promise.all([stop, deadline]);
+  const other = core.stopGroup(job, { graceMs: 300 });
+  await Promise.all([stop, other]);
   assert.equal((await ended).end.reason, "stopped");
 });
 
@@ -1008,7 +993,7 @@ test("the sweep removes an old placeholder of a dead Pi and an earlier boot's di
   await mkdir(deadDir, { recursive: true });
   const placeholder = join(deadDir, "half.json");
   await writeFile(placeholder, JSON.stringify({ name: "half", command: "x", pid: 0, pgid: 0, log: join(deadDir, "half.0000aaaa.log"),
-    cwd: "/", ownerPid: deadOwner, startedAt: old.toISOString(), watch: "exit", occupying: true }));
+    cwd: "/", ownerPid: deadOwner, startedAt: old.toISOString(), occupying: true }));
   await utimes(placeholder, old, old);
   const sameName = join(root, "earlier-boot", core.ownerKey(process.pid));
   await mkdir(sameName, { recursive: true });
@@ -1071,7 +1056,7 @@ test("stopping an orphan whose record another Pi's sweep removed still stops it"
   const dir = core.jobPaths(registryRoot, "swept", deadOwner).dir;
   const job = { name: "swept", command: "sleep 30", pid: orphan.spawned.pid, pgid: orphan.spawned.pgid,
     leaderStart: core.processStart(orphan.spawned.pid), log: join(dir, "swept.0000aaaa.log"), cwd,
-    ownerPid: deadOwner, startedAt: new Date().toISOString(), watch: "exit" };
+    ownerPid: deadOwner, startedAt: new Date().toISOString() };
   // The record is already gone when the stop reason is written.
   const stopped = await core.stopGroup(job, { reason: "stopped", graceMs: 1000 });
   assert.equal(stopped.gone, true);
@@ -1119,7 +1104,7 @@ test("a stop whose reason cannot be recorded still stops the job and reports the
   const json = core.jobPaths(registryRoot, "unrecorded").json;
   await chmod(json, 0o000);
   t.after(() => chmod(json, 0o644));
-  const stopped = await core.stopGroup(job, { reason: "expired", graceMs: 1000 });
+  const stopped = await core.stopGroup(job, { reason: "stopped", graceMs: 1000 });
   assert.equal(stopped.gone, true);
   assert.match(stopped.recordError, /EACCES/);
   assert.equal(core.groupAlive(job.pgid), false);

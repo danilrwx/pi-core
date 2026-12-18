@@ -1,4 +1,4 @@
-import type { Scenario } from '../../flow/task-profile.ts';
+import type { Scenario } from './task-profile.ts';
 
 // Independent synthetic sets. Tune on development only.
 export const development: Scenario[] = [

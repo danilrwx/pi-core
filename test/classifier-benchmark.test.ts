@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { benchmark, dataset, decode } from '../benchmarks/jev/benchmark.ts';
-import { features } from '../extensions/lib/classifier-config.ts';
+import { features, validTarget } from '../extensions/lib/classifier-config.ts';
+import classifier from '../extensions/classifier/index.ts';
 
 test('Jev probes are distinct and never include labels in the request envelope', () => {
   assert.equal(dataset.length,120);
@@ -14,7 +15,7 @@ test('Jev probes are distinct and never include labels in the request envelope',
     assert.deepEqual(Object.keys(c.request).sort(),['questions','state']);
     assert.deepEqual(Object.keys(c.request.questions),[c.key]);
   }
-  for (const group of [...features,'memory ranking']) {
+  for (const group of [...features,'orchestrator','memory ranking']) {
     const rows = dataset.filter(c => c.group === group);
     assert.equal(rows.length,20);
     if (typeof rows[0].expected === 'boolean') assert.equal(rows.filter(c => c.expected).length,10);
@@ -41,17 +42,27 @@ test('benchmark requires consent, honors cancellation and stops on provider fail
     else process.env.PI_CODING_AGENT_DIR = old;
     rmSync(dir,{recursive:true,force:true});
   });
-  const calls:string[] = [], notices:string[] = [];
+  const calls:string[] = [], notices:string[] = [], confirmations:string[] = [];
   let consent = false;
   const controller = new AbortController();
   const ctx = {hasUI:true, signal:controller.signal,
-    ui:{confirm:async () => consent,notify:(s:string) => notices.push(s)},
+    ui:{confirm:async (title:string) => { confirmations.push(title); return consent; },notify:(s:string) => notices.push(s)},
     modelRegistry:{
       getModelsOfType:(_:string,provider:string) => [{provider,id:'jev-test'}],
       getProviderAuthStatus:() => ({configured:true}),
       async classify(model:{provider:string}) { calls.push(model.provider); throw new Error('unavailable'); },
     },
   } as unknown as ExtensionContext;
+  let run!: (args:string, ctx:ExtensionContext)=>Promise<void>;
+  classifier({on(){},registerCommand(name:string,command:{handler:typeof run}) {
+    if (name==='jev') run=command.handler;
+  }} as unknown as Parameters<typeof classifier>[0]);
+  await run('benchmark tasks',ctx);
+  assert.match(notices.at(-1)!,/development \(100\).*validation \(200\)/s);
+  for(const suite of ['prompts','battery','quantiles']) await run('benchmark '+suite+' flant',ctx);
+  assert.deepEqual(confirmations,['Compare routing prompts?','Compare step battery?','Compare difficulty quantiles?']);
+  assert.equal(notices.length,1);
+  assert.equal(calls.length,0);
   await benchmark(ctx,'demo/unknown');
   assert.match(notices.at(-1)!, /\/jev benchmark \[PROVIDER/);
   const { benchmarkPrompts } = await import('../benchmarks/jev/prompt-benchmark.ts');
@@ -66,4 +77,9 @@ test('benchmark requires consent, honors cancellation and stops on provider fail
   controller.abort();
   await benchmark(ctx,'flant');
   assert.equal(calls.length,1);
+});
+
+test('Jev targets accept namespaced IDs but reject local and unrelated providers or models',()=>{
+  for (const id of ['local/jev-test','llama.cpp/jev','demo/not-jev','demo/jev/chat','bad provider/jev']) assert.equal(validTarget(id),false,id);
+  for (const id of ['openrouter/~typesafe/jev-latest','flant/jev','demo/typesafe/jev-test']) assert.equal(validTarget(id),true,id);
 });

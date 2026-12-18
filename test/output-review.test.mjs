@@ -11,7 +11,6 @@ const { classifierStats } = await jiti.import('../extensions/lib/classifier-stat
 const rows = fn => Array.from({length:50}, (_, i) => fn(i)).join('\n');
 
 for (const [command, kind, example, keep] of [
-  ['git status --short', 'status', i => ` M private/pkg${i}.go`, 'UU private/conflict.go\n D private/old.go\nA  private/added.go'],
   ['git status', 'status', i => `\tmodified:   private/pkg${i}.go`, '\tboth modified:   private/file.go'],
   ['golangci-lint run ./...', 'lint', i => `private/pkg${i}.go:12:8: duplicate name (stylecheck)`, 'private/x.go:12:8: other name (stylecheck)\nprivate/x.go:13:8: duplicate name (other)'],
   ['kubectl get pods -A', 'healthy', i => `private pod-${i}   2/2  Running   0   12m`, 'private partial 1/2 Running 0 12m\nprivate old 2/2 Running 1 12m\nprivate dying 0/1 CrashLoopBackOff 4 2m'],
@@ -71,8 +70,8 @@ test('feature route, threshold, savings and private session-local review with ev
       return {stopReason:'stop',answers:{status:{type:'bool',probability}}};
     },
   }};
-  const text = rows(i => ` M private/entry${i}.go`);
-  const run = () => hook({toolName:'bash',input:{command:'git status -s'},content:[{type:'text',text}],structuredContent:{output:text,exit_code:0,truncated:false}},ctx);
+  const text = rows(i => `\tmodified:   private/entry${i}.go`);
+  const run = () => hook({toolName:'bash',input:{command:'git status --untracked-files=normal'},content:[{type:'text',text}],structuredContent:{output:text,exit_code:0,truncated:false}},ctx);
   assert.equal(await run(),undefined);
   probability = 1;
   const out = await run();
@@ -81,7 +80,7 @@ test('feature route, threshold, savings and private session-local review with ev
   assert.equal(stats.applied,1);
   assert.equal(stats.savedChars,text.length - out.content[0].text.length);
   assert.doesNotMatch(JSON.stringify(out), /entry26/);
-  assert.doesNotMatch(JSON.stringify([requests, stats]), /private|git status -s/);
+  assert.doesNotMatch(JSON.stringify([requests, stats]), /private|git status --untracked-files=normal/);
   await commands.output(`show ${id}`,ctx);
   assert.deepEqual(viewed,[text]);
   session = 'two';

@@ -12,9 +12,9 @@ test("third-party lock hashes every vendored file", async () => {
   const result = await verifyLock(lock);
   assert.deepEqual(result.errors, []);
   assert.deepEqual(lock.sources.map(source => source.id).sort(), [
-    "ai-pi", "pi-background-job", "pi-btw-cached", "tree-sitter-bash", "tree-sitter-wasms",
+    "ai-pi", "pi-background-job", "pi-btw-cached", "tree-sitter-bash",
   ]);
-  assert.ok(result.files >= 30);
+  assert.equal(result.files, lock.sources.reduce((n, source) => n + source.files.length, Object.keys(lock.licenses).length));
 });
 
 test("third-party check rejects a changed vendored file", async () => {

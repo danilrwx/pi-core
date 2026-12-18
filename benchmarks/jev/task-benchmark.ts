@@ -1,16 +1,15 @@
-import { assess } from '../../flow/complexity.ts';
-import { ladderFor, pickModel } from '../../flow/ladder.ts';
-import { levels, taskProfile, type Kind, type Scenario } from '../../flow/task-profile.ts';
+import { assess } from './complexity.ts';
+import { levels, taskProfile, type Kind, type Scenario } from './task-profile.ts';
 import { development, validation } from './task-cases.ts';
 import { freshRouting } from './fresh-routing.ts';
 
-// Diagnostic projection only. Never pass an inferred intent to the controller.
+// Historical four-step proxy for synthetic comparisons only. No model selection.
+const step = (difficulty:number) => Math.round(difficulty) + 1;
 export const intent: Record<Kind, string> = {
   question:'discussion', research:'research', review:'research', fix:'change', feature:'change', verify:'verify',
 };
 
 export function taskScores(rows: Scenario[]) {
-  const ladder = ladderFor({model_preset:'gpt'});
   let kind = 0, level = 0, delegation = 0, joint = 0, near = 0, expert = 0, missed = 0;
   let baseline = 0, proposed = 0, raised = 0;
   for (const [request, expected, target, workers] of rows) {
@@ -25,9 +24,9 @@ export function taskScores(rows: Scenario[]) {
     near += Number(Math.abs(levels.indexOf(p.level) - levels.indexOf(target)) <= 1);
     delegation += Number(p.delegation === workers);
     joint += Number(p.kind === expected && p.level === target && p.delegation === workers);
-    const targetStep = pickModel(ladder, levels.indexOf(target) * 0.75).step;
-    const oldStep = pickModel(ladder, before.difficulty).step;
-    const newStep = pickModel(ladder, after.difficulty).step;
+    const targetStep = step(levels.indexOf(target) * 0.75);
+    const oldStep = step(before.difficulty);
+    const newStep = step(after.difficulty);
     if (target === 'expert') { expert++; missed += Number(newStep < targetStep); }
     baseline += Number(oldStep === targetStep);
     proposed += Number(newStep === targetStep);

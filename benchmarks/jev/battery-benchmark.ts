@@ -1,6 +1,6 @@
 import type { ClassifierResult } from '@earendil-works/pi-ai';
-import { batteryProbe, batteryScores, ordinalQuantile } from '../../flow/battery.ts';
-import { levels } from '../../flow/task-profile.ts';
+import { batteryProbe, batteryScores, ordinalQuantile } from './battery.ts';
+import { levels } from './task-profile.ts';
 import { development, validation } from './task-cases.ts';
 
 // Freeze by input order, before inference. Four prompts per language and level.

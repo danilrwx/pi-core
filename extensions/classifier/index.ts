@@ -1,20 +1,17 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { isJevModel, isJevProvider } from '../../flow/jev.ts';
+import { isJevModel, isJevProvider } from '../lib/jev.ts';
 import { classifierError, classifiers } from '../lib/classifier.ts';
-import { classifierConfig, configPath, defaultOrder, featureConfig, features, pinnedModel, policyKey, preview,
-  saveClassifier, setFeatureMode, validTarget, type Feature, type Mode } from '../lib/classifier-config.ts';
+import { classifierConfig, configPath, defaultOrder, featureConfig, features, modes, pinnedModel, policyKey, preview,
+  saveClassifier, setFeatureMode, validTarget, type LiveFeature, type Mode } from '../lib/classifier-config.ts';
 import { hasSample, resetSample } from '../lib/classifier-stats.ts';
 import { completeArgs } from '../lib/complete.ts';
-import { recommendSkills } from './skills.ts';
 
 export default function classifier(pi: ExtensionAPI) {
-  recommendSkills(pi);
   pi.registerCommand('jev', {
     description: 'Configure and benchmark Jev',
     getArgumentCompletions(prefix) {
-      const modes = ['auto', 'off', 'shadow', 'on'];
       if (prefix.startsWith('feature ')) {
-        return completeArgs(prefix.slice(8), [...features], Object.fromEntries(features.map(f => [f, modes])))
+        return completeArgs(prefix.slice(8), [...features], Object.fromEntries(features.map(f => [f, [...modes]])))
           ?.map(item => ({ ...item, value: 'feature ' + item.value })) ?? null;
       }
       return completeArgs(prefix, ['status', 'pin', 'auto', 'feature', 'compare', 'validate', 'benchmark', ...defaultOrder], {
@@ -48,9 +45,9 @@ export default function classifier(pi: ExtensionAPI) {
       }
       if (action === 'feature') {
         const [name,mode,providers,extra] = rest;
-        const feature = name as Feature;
-        if (!features.includes(feature) || extra || !['auto','off','shadow','on'].includes(mode))
-          return ctx.ui.notify('Use /jev feature ' + features.join('|') + ' auto|off|shadow|on [provider/model,...]', 'error');
+        const feature = name as LiveFeature;
+        if (!features.includes(feature) || extra || !modes.includes(mode as Mode))
+          return ctx.ui.notify('Use /jev feature ' + features.join('|') + ' ' + modes.join('|') + ' [provider/model,...]', 'error');
         const current = featureConfig(feature, config);
         const pinned = pinnedModel(config);
         if (providers && pinned && providers !== pinned)
@@ -61,7 +58,7 @@ export default function classifier(pi: ExtensionAPI) {
           return ctx.ui.notify('Run /jev feature ' + name + ' shadow [order] and review a decision first. Enable without changing the order.', 'warning');
         try { await setFeatureMode(feature, mode as Mode, order); resetSample(feature); }
         catch { return ctx.ui.notify('Invalid feature settings or cannot write classifier.json', 'error'); }
-        return ctx.ui.notify(name + ': ' + mode + ' · ' + featureConfig(feature).order.join(' → '), 'info');
+        return ctx.ui.notify(name + ': ' + mode + (mode === 'local' || mode === 'off' ? '' : ' · ' + featureConfig(feature).order.join(' → ')), 'info');
       }
       const available = () => ctx.modelRegistry.getModelsOfType('classifier')
         .filter(m => isJevProvider(m.provider) && isJevModel(m.id) && ctx.modelRegistry.getProviderAuthStatus(m.provider).configured)
@@ -76,7 +73,7 @@ export default function classifier(pi: ExtensionAPI) {
         ctx.ui.notify(features.map(f => {
           const policy = featureConfig(f,config);
           const state = policy.mode === 'auto' ? (preview(f,policy.mode) ? 'auto (preview)' : 'auto (active)') : policy.mode;
-          return f + ': ' + (f === 'orchestrator' && !config.features?.orchestrator ? 'plan' : state) + ' · ' + policy.order.join(' → ');
+          return f + ': ' + state + (policy.mode === 'local' || policy.mode === 'off' ? '' : ' · ' + policy.order.join(' → '));
         }).join('\n'), 'info');
       } else {
         const order = choice === 'auto' ? [...defaultOrder] : choice.split(',').map(s => s.trim());

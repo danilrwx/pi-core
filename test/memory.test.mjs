@@ -8,6 +8,18 @@ import { jiti } from "./host.mjs";
 const store = await jiti.import("../extensions/memory/store.ts");
 const plugin = await jiti.import("../extensions/memory/index.ts");
 
+test("memory keeps the user command and automatic hooks without registering a model tool", () => {
+  const tools = [], commands = new Map(), hooks = new Set();
+  plugin.default({
+    registerTool(spec) { tools.push(spec.name); },
+    registerCommand(name, spec) { commands.set(name, spec); },
+    on(name) { hooks.add(name); },
+  });
+  assert.deepEqual(tools, []);
+  assert.equal(typeof commands.get("memory")?.handler, "function");
+  for (const hook of ["agent_settled", "before_agent_start", "tool_result"]) assert.ok(hooks.has(hook));
+});
+
 test("memory store isolates projects, dedupes, searches and forgets", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-memory-"));
   const previous = process.env.PI_MEMORY_DIR;

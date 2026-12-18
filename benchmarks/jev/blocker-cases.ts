@@ -1,7 +1,8 @@
-import { routeQuestions } from '../../flow/routing.ts';
-
 export const blockerQuestions = {
-  base: routeQuestions(false).blocker,
+  base: {type:'choice' as const, criteria:{
+    none:'No blocker.', discoverable:'Missing information can be found by inspection.',
+    user_decision:'Only the user can decide how to proceed.',
+  }, instructions:'Classify what blocks the request.'},
   tuned: {type:'choice' as const, instructions:"Who can resolve the uncertainty?",
     criteria:{"none":"No uncertainty","discoverable":"The agent by inspecting files","user_decision":"Only the user"}},
 };

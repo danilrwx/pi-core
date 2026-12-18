@@ -26,7 +26,7 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   assert.deepEqual(Object.keys(commands), ['output']);
   command = commands.output.handler;
   const complete = commands.output.getArgumentCompletions;
-  assert.deepEqual(complete('').map(item => item.value), ['auto','on','off','shadow','status','show']);
+  assert.deepEqual(complete('').map(item => item.value), ['local','auto','on','off','shadow','status','show']);
   assert.deepEqual(complete('sh').map(item => item.value), ['shadow','show']);
   assert.equal(complete('show '), null);
   const ctx = {ui:{notify: msg => notes.push(msg)}, modelRegistry:{
@@ -61,8 +61,18 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   }
   assert.equal(requests.length,0);
   assert.equal(await hook(event,ctx),undefined);
-  assert.match(notes.at(-1),/would omit/);
-  assert.doesNotMatch(JSON.stringify(requests),/PRIVATE|warning: keep|echo/);
+  assert.match(notes.at(-1),/^local: would omit/);
+  assert.equal(requests.length,0);
+  await command('on',ctx);
+  assert.equal(settings.featureConfig('output').mode,'shadow', 'local preview is not a Jev sample');
+  const log = `${result.content[0].text}\n${rows(i => `✔ PRIVATE test ${i} (21ms)`)}`;
+  const review = () => hook({...event, input:{command:'node --test'}, content:[{type:'text',text:log}],
+    structuredContent:{...event.structuredContent,output:log}},ctx);
+  assert.equal(await review(),undefined);
+  assert.match(notes.at(-1),/^demo\/jev-test: would omit/);
+  assert.equal(requests.length,1);
+  assert.deepEqual(Object.keys(requests[0].questions),['duplicates','progress','tests']);
+  assert.doesNotMatch(JSON.stringify(requests),/PRIVATE|warning: keep|node --test/);
   assert.equal(requests[0].state.progress,98);
   const saved = settings.classifierConfig();
   await settings.saveClassifier({...saved, order:['other']});
@@ -74,7 +84,15 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   assert.equal(out.content[0].text,out.structuredContent.output);
   assert.match(out.content[0].text,/98 identical lines omitted[\s\S]*warning: keep[\s\S]*98 progress updates omitted[\s\S]*done/);
   assert.equal(out.structuredContent.exit_code,0);
-  for (probability of [0.2,NaN,null]) assert.equal(await hook(event,ctx),undefined);
+  assert.equal(requests.length,1);
+  assert.match((await review()).content[0].text,/98 identical lines omitted[\s\S]*98 progress updates omitted[\s\S]*58 passing tests omitted/);
+  for (probability of [0.2,NaN,null]) assert.equal(await review(),undefined);
+  assert.equal(requests.length,5);
+  const build = rows(i => 'Compiling private-'+i+' v1.2.3')+'\nwarning: keep\nArtifact ID: X';
+  const built = await hook({...event,input:{command:'make build'},content:[{type:'text',text:build}],
+    structuredContent:{...event.structuredContent,output:build}},ctx);
+  assert.match(built.content[0].text,/58 build steps omitted[\s\S]*warning: keep\nArtifact ID: X/);
+  assert.equal(requests.length,5);
   const mixed = [rows(i => `   Compiling private-${i} v1.0.0`), rows(i => `test private_${i} ... ok`)].join('\n');
   const run = () => hook({...event, input:{command:'cargo test'}, content:[{type:'text',text:mixed}],
     structuredContent:{...event.structuredContent,output:mixed}},ctx);
@@ -132,4 +150,117 @@ test('Jev receives only counts and fixed questions for single and mixed categori
   assert.deepEqual(mixed.request(),{state:mixed.state,questions:mixed.questions});
   assert.ok(Object.values(mixed.request().state).every(Number.isSafeInteger));
   assert.doesNotMatch(JSON.stringify([request, mixed.request()]),/private|cargo test/);
+});
+
+test('output status separates UTF-8 bytes from shadow repeats; new turns and separate sessions do not share hashes', async () => {
+  const {outputMeter} = await jiti.import('../extensions/output/meter.ts');
+  const meter = outputMeter();
+  const text = 'я'.repeat(1000);
+  const event = {toolName:'read',input:{path:'private.ts'},structuredContent:text,content:[{type:'text',text}]};
+  const before = structuredClone(event);
+  meter.record('alpha',event);
+  meter.record('beta',event);
+  meter.reset();
+  meter.record('alpha',event);
+  for (const patch of [{isError:true},{input:{...event.input,offset:1}},{input:{...event.input,limit:10}},
+    {details:{truncated:true}},{structuredContent:{raw:text}},{input:{path:'SKILL.md'}},{parentToolCallId:'a'}]) {
+    for (let n=0;n<2;n++) meter.record('alpha',{...event,...patch});
+  }
+  assert.doesNotMatch(meter.report('alpha'),/repeat|private|я/);
+  meter.record('alpha',event);
+  assert.match(meter.report('alpha'),/repeat \(shadow\) 2000/);
+  assert.deepEqual(event,before);
+  assert.match(meter.report('beta'),/read ×1: 2000 → 2000$/);
+  assert.equal(meter.report('unknown'),'');
+});
+
+test('grep groups paths only after preview and opt-in; every match can be reconstructed', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-group-'));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prior;
+    rmSync(dir, {recursive:true, force:true});
+  });
+  const config = mode => writeFileSync(settings.configPath(), JSON.stringify({order:['demo'],features:{output:mode}}));
+  const hooks={}, notes=[];
+  let status;
+  filter.default({on(name,fn){hooks[name]=fn;}, registerCommand(_,cmd){status=cmd.handler;}});
+  const ctx = {sessionManager:{getSessionId:()=> 'grep-fixture'},ui:{notify(text){notes.push(text);}}};
+  const text = rows(i => `extensions/feature-${i<25?'A':'B'}/private.ts:${i+1}:   код: ${i}  `);
+  const event={toolName:'grep',input:{pattern:'код'},content:[{type:'text',text}]};
+  const send = patch => hooks.tool_result({...event,...patch},ctx);
+  config('auto');
+  assert.equal(await send(),undefined);
+  assert.equal(await send(),undefined);
+  await status('status',ctx);
+  assert.match(notes.at(-1),/grep preview/);
+  assert.doesNotMatch(notes.at(-1),/private|код/);
+  ctx.sessionManager.getBranch = () => [{type:'message', message:{role:'assistant',usage:{input:10,output:7,cacheRead:90}}}];
+  await status('status',ctx);
+  assert.match(notes.at(-1), /cache hit unknown · cost unknown/);
+  ctx.sessionManager.getBranch = () => [{type:'message',message:{role:'assistant',usage:{input:10,output:7,cacheRead:90,cacheWrite:0,cost:{total:0.01}}}}];
+  await status('status',ctx);
+  assert.match(notes.at(-1), /cache hit 90.0% · cost USD 0.010000/);
+  config('on');
+  for (const patch of [{isError:true},{parentToolCallId:'script'},{details:{linesTruncated:true}},
+    {structuredContent:{}},{input:{context:1}},{input:{limit:20}},{content:[{type:'text',text:text+'\nunknown'}]}]) {
+    assert.equal(await send(patch),undefined);
+  }
+  const compact = (await send()).content[0].text;
+  let path;
+  const restored = compact.split('\n').flatMap(line => {
+    if (line.startsWith('File: ')) {path=line.slice(6);return [];}
+    return [path+':'+line];
+  }).join('\n');
+  assert.equal(restored,text);
+  assert.equal(event.content[0].text,text);
+  config('off');
+  assert.equal(await send(),undefined);
+});
+
+test('range overlap is shadow only and requires matching session, turn, line, path and text', async () => {
+  const {outputMeter} = await jiti.import('../extensions/output/meter.ts');
+  const meter = outputMeter();
+  const read = (offset,text,path='src.ts',session='a') => meter.record(session, {toolName:'read',input:{path,offset,limit:2},content:[{type:'text',text}]});
+  read(2,'first\nкод\n\n[10 more lines in file. Use offset=4 to continue.]');
+  read(3,'код\nlast','src.ts','b');
+  read(3,'код\nlast','other.ts');
+  read(4,'код\nlast');
+  read(3,'changed');
+  assert.doesNotMatch(meter.report('a'), /line overlap/);
+  const row = read(3,'код');
+  assert.equal(row.overlap,6);
+  assert.equal(row.raw,row.sent);
+  meter.reset();
+  read(3,'код');
+  assert.match(meter.report('a'), /line overlap \(shadow\) 6$/);
+  assert.match(meter.report('a'), /reduced 0 \(0.0%\)/);
+  assert.doesNotMatch(meter.report('a'), /src.ts|код/);
+});
+
+test('Unicode grep paths use UTF-8 byte deltas; estimates and restores are counted separately', async () => {
+  const {outputMeter,groupMatches,reduction} = await jiti.import('../extensions/output/meter.ts');
+  const meter = outputMeter();
+  const text = rows(i => `частный путь/длинное имя.ts:${i+1}: найдено`);
+  const event = {toolName:'grep',input:{},content:[{type:'text',text}]};
+  const grouped = groupMatches(event);
+  assert.ok(grouped.startsWith('File: частный путь/длинное имя.ts'));
+  reduction(meter.record('s',event),text,grouped);
+  for (const isError of [false,true]) meter.record('s',{toolName:'output_read',isError,content:[{type:'text',text:'page'}]});
+  const report = meter.report('s');
+  assert.ok(report.includes(`Total: ${Buffer.byteLength(text)+8} → ${Buffer.byteLength(grouped)+8}`));
+  assert.ok(report.includes(`${Math.ceil((text.length+8)/4)} → ${Math.ceil((grouped.length+8)/4)}`));
+  assert.match(report,/Original pages: 1/);
+});
+
+test('only successful Jest and Vitest suite rows are grouped, never failures or arbitrary scripts', () => {
+  for (const [command,example] of [['npx jest',i=>`PASS src/components/widget-${i}.test.ts`],['vitest run',i=>` ✓ src/components/widget-${i}.spec.ts (5 tests) ${i+1}ms`]]) {
+    const text=rows(i=>i===30?'FAIL src/problem.test.ts':example(i));
+    const result=candidate(text,command).render(new Set(['tests']));
+    assert.match(result.output,/FAIL src\/problem.test.ts/);
+    assert.equal(candidate(text,'cat results'),undefined);
+    assert.equal(candidate(text,command+' | cat'),undefined);
+  }
 });

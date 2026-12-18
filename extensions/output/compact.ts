@@ -1,4 +1,5 @@
 import { collapseEligible } from '../lib/routine-rules.ts';
+import { lintFinding, protectedLine, safeBash, significant, versions } from './literals.ts';
 
 const labels = {
   status: 'matching git status entries', generated: 'generated diff lines', lint: 'repeated lint findings',
@@ -8,16 +9,17 @@ const labels = {
 };
 type Kind = keyof typeof labels;
 const percent = /^(Downloading|Building|Installing|Progress)[: ]+([0-9]{1,2}|100)%$/;
-const protectedLine = /error|warn|fail|unhealthy|not ready|unavailable|pending|crash|backoff|evicted|forbidden|degrad|restart|unresolved|cancel|timed out|invalid|unmerged|removed|deleted|rejected|blocked|rollback|✗|❌|panic|fatal|exception|denied|timeout|assert|traceback|skip|todo|flaky|retry|deprecated|vulnerab|conflict|unsafe|not ok|\b(?:err|bad|slow|critical|bail|summary|total|ignored|cancelled)\b|ошиб|предупреж|пропущ|сбой|✖|×/i;
 
 // Restrict lossy grouping to known status formats from simple tool invocations.
 // A file read, pipeline or arbitrary script printing similar text is not a build.
 function statusKind(command: unknown) {
   if (typeof command !== 'string' || !/^[\w./:@=+%*, -]+$/.test(command)) return () => undefined;
   const tests = /^(?:go test|node --test|cargo test|(?:npm|pnpm|yarn) (?:run )?test)(?:[ :]|$)/.test(command);
+  const suites = /^(?:(?:npm|pnpm|yarn) (?:run )?test|(?:npx )?(?:jest|vitest))(?: |$)/.test(command);
   const build = tests || /^(?:cargo (?:build|check)|cmake --build|ninja|make|(?:npm|pnpm|yarn) (?:run )?build)(?:[ :]|$)/.test(command);
   const deps = build || /^(?:go mod (?:tidy|download)|cargo fetch|(?:npm|pnpm|yarn) (?:ci|i|install|add))(?: |$)/.test(command);
   return (line: string): Kind | undefined => {
+    if (suites && /^(?:PASS +[\w./@+-]+\.(?:test|spec)\.[cm]?[jt]sx?| *✓ [\w./@+-]+\.(?:test|spec)\.[cm]?[jt]sx? \([1-9]\d* tests?\) \d+ms)$/.test(line)) return 'tests';
     if (tests && /^(?:ok\s+\S+\s+(?:[\d.]+s|\(cached\))|ok \d+ - .+|\s*--- PASS: \S+ \([\d.]+s\)|✔ .+ \([\d.]+ms\)|test \S+ \.\.\. ok)$/.test(line)) return 'tests';
     if (build && /^(?:\s*(?:Compiling|Checking|Fresh) [\w-]+ v[\w.+-]+|\[\s*\d+(?:%|\/\d+)\] Building (?:C|CXX) object \S+)$/.test(line)) return 'build';
     if (deps && /^(?:go: downloading \S+ v\S+|\s*Downloaded [\w-]+ v[\w.+-]+|npm http fetch GET 200 \S+ \d+ms \(cache (?:hit|miss|revalidated)\))$/.test(line)) return 'dependencies';
@@ -50,8 +52,8 @@ function specialized(command: unknown): ((line: string) => [Kind, string] | unde
     if (entry) return ['status', entry[1] + ':' + entry[2].slice(0, entry[2].lastIndexOf('/') + 1)];
   };
   if (/^golangci-lint run(?: |$)/.test(cmd)) return line => {
-    const issue = /^[\w./@+-]+\.go:\d+(?::\d+)?: (.+ \([\w-]+\))$/.exec(line);
-    if (issue) return ['lint', issue[1]];
+    const issue = lintFinding.exec(line);
+    if (issue) return ['lint', issue[2]];
   };
   if (/^kubectl (?:get|apply|rollout status|wait)(?: |$)/.test(cmd)) return line => {
     const pod = /^(?:[\w.-]+\s+)?[\w.-]+\s+([1-9]\d*)\/\1\s+Running\s+0\s+[\dsmhdwy]+$/.exec(line);
@@ -68,7 +70,45 @@ function specialized(command: unknown): ((line: string) => [Kind, string] | unde
   };
 }
 
+// Keep both status columns and every basename. Unusual paths or renames
+// bypass grouping rather than falling back to a lossy status summary.
+export function shortStatus(command: unknown) {
+  return command === 'git status -s' || command === 'git status --short';
+}
+
+export function groupStatus(text: string) {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let directory: string | undefined;
+  for (const [i,line] of lines.entries()) {
+    if (!line && i === lines.length - 1) { out.push(''); break; }
+    if (!/^(?:[ MADT]{2}|\?\?) [\w./@+-]+$/.test(line)) return;
+    const path = line.slice(3);
+    if (path.startsWith('/') || path.startsWith('./')) return;
+    const slash = path.lastIndexOf('/', path.length - 2);
+    const prefix = path.slice(0,slash + 1);
+    if (prefix !== directory) {
+      directory = prefix;
+      out.push('Dir: ' + (prefix || './'));
+    }
+    out.push(line.slice(0,3) + path.slice(slash + 1));
+  }
+  const output = out.join('\n');
+  if (text.length - output.length >= 512) return output;
+}
+
+// Only complete, recognizable successful runs qualify for local test grouping.
+export function confirmedTests(command: unknown, text: string) {
+  if (typeof command !== 'string') return false;
+  if (/^go test(?: |$)/.test(command)) {
+    return text.trimEnd().split('\n').every(line => /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))$/.test(line));
+  }
+  return /^node --test(?: |$)/.test(command) &&
+    /(?:^|\n)ℹ tests ([1-9]\d*)\nℹ suites \d+\nℹ pass \1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms \d+(?:\.\d+)?\n?$/.test(text);
+}
+
 export function candidate(text: string, command: unknown) {
+  if (shortStatus(command)) return;
   const lines = text.split('\n');
   const status = statusKind(command), special = specialized(command);
   // Never apply generic duplicate/progress rules to a patch, including pipelines.
@@ -77,11 +117,17 @@ export function candidate(text: string, command: unknown) {
   const kinds = lines.map((line, i) => {
     const match = special?.(line);
     if (!line.trim() || protectedLine.test(line) || /[\x00-\x08\x0b-\x1f]/.test(line)) return;
-    if (special) {
-      keys[i] = match?.[1];
-      return match?.[0];
+    const kind = special ? match?.[0] : percent.test(line) ? 'progress' : status(line) ?? 'duplicates';
+    if (!kind || kind === 'progress') return kind;
+    // Repeated lint findings retain all locations and the exact message at both endpoints.
+    if (kind === 'lint' && match) {
+      if (significant(match[1])) return;
+      keys[i] = match[1];
+      return kind;
     }
-    return percent.test(line) ? 'progress' : status(line) ?? 'duplicates';
+    if (significant(line)) return;
+    keys[i] = JSON.stringify([match?.[1], versions(line)]);
+    return kind;
   });
   const groups: {start:number; end:number; kind:Kind; marker:string; saved:number}[] = [];
   const counts = Object.fromEntries(Object.keys(labels).map(k => [k, 0])) as Record<Kind, number>;
@@ -99,8 +145,14 @@ export function candidate(text: string, command: unknown) {
     }
     const omitted = end - start - 2;
     if (omitted >= 3) {
-      const marker = `[${omitted} ${labels[kind]} omitted]`;
-      const saved = lines.slice(start + 1, end - 1).join('\n').length - marker.length;
+      const middle = lines.slice(start + 1, end - 1);
+      let marker = `[${omitted} ${labels[kind]} omitted]`;
+      if (kind === 'lint') {
+        // Only omit the shared suffix ": <finding>". Each source reference stays searchable.
+        const suffix = keys[start]!.length + 2;
+        marker += '\n' + middle.map(line => line.slice(0, -suffix)).join('\n');
+      }
+      const saved = middle.join('\n').length - marker.length;
       if (saved > 0) {
         groups.push({start, end, kind, marker, saved});
         counts[kind] += omitted;
@@ -138,7 +190,7 @@ export function candidate(text: string, command: unknown) {
       cursor = group.end - 1;
     }
     const output = compact.concat(lines.slice(cursor)).join('\n');
-    if (text.length - output.length < 512) return;
+    if (text.length - output.length < 512 || !safeBash(lines, output)) return;
     return {output, summary: [...approved].map(kind => `${counts[kind]} ${labels[kind]}`).join(', ')};
   }};
 }

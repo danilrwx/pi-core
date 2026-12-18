@@ -3,7 +3,6 @@ import test from 'node:test';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { promptCases, promptReport, benchmarkPrompts } from '../benchmarks/jev/prompt-benchmark.ts';
 import { development } from '../benchmarks/jev/task-cases.ts';
-import { routeQuestions } from '../flow/routing.ts';
 
 const answer = (choice:string) => ({type:'choice' as const, choice, confidence:0.9, probabilities:{[choice]:1}});
 
@@ -18,10 +17,10 @@ test('synthetic routing probes exclude labels and private context, with a frozen
     assert.deepEqual(Object.keys(questions),Object.keys(expected));
     for (const [k,label] of Object.entries(expected)) assert.ok(Object.hasOwn(questions[k].criteria,label));
     if (group === 'tasks') {
-      assert.deepEqual(questions.base,routeQuestions(false).intent);
+      assert.deepEqual(Object.keys(questions.base.criteria),['discussion','research','change','verify']);
       assert.deepEqual(questions.ru,questions.reordered);
       assert.equal(Object.keys(questions.reordered.criteria)[0],'verify');
-    } else assert.deepEqual(questions.base,routeQuestions(false).blocker);
+    } else assert.deepEqual(Object.keys(questions.base.criteria),['none','discoverable','user_decision']);
   }
 });
 

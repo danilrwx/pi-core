@@ -2,16 +2,19 @@ import { hasSample } from './classifier-stats.ts';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
-import { isJevModel, isJevProvider } from '../../flow/jev.ts';
+import { isJevModel, isJevProvider } from './jev.ts';
 import { join } from 'node:path';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 
-export const features = ['output','memory','background','skills','orchestrator'] as const;
-export type Feature = typeof features[number];
-export type Mode = 'auto' | 'off' | 'shadow' | 'on';
+export const features = ['output','memory'] as const;
+export type LiveFeature = typeof features[number];
+// Historical benchmark fixtures import Feature; only LiveFeature is configurable.
+export type Feature = LiveFeature | 'background' | 'skills';
+export const modes = ['local','auto','off','shadow','on'] as const;
+export type Mode = typeof modes[number];
 interface FeatureOptions { mode: Mode; order?: string[]; threshold?: number; timeoutMs?: number }
 export interface ClassifierConfig {
-  features?: Partial<Record<Feature, Mode | FeatureOptions>>;
+  features?: Partial<Record<LiveFeature, Mode | FeatureOptions>>;
   order: string[];
   memory?: boolean;
   outputFilter?: 'off' | 'shadow' | 'on';
@@ -46,11 +49,11 @@ function validate(value: unknown): ClassifierConfig {
   if (!c.order.every(validTarget)) throw new Error('Expected Jev provider or model');
   if (c.features !== undefined) {
     if (!c.features || typeof c.features !== 'object' || Array.isArray(c.features)) throw new Error('Invalid classifier features');
-    // Profiles created before session retrieval was retired still contain this key.
-    Reflect.deleteProperty(c.features, 'sessions');
+    // Ignore retired features when reading older profiles.
+    for (const retired of ['orchestrator','sessions','background','skills']) Reflect.deleteProperty(c.features, retired);
     for (const [name, value] of Object.entries(c.features)) {
       const opts = typeof value === 'string' ? {mode:value} : value;
-      if (!features.includes(name as Feature) || !opts || !['auto','off','shadow','on'].includes(opts.mode) ||
+      if (!features.includes(name as LiveFeature) || !opts || !modes.includes(opts.mode) ||
           Object.keys(opts).some(k => !['mode','order','threshold','timeoutMs'].includes(k))) throw new Error('Invalid classifier feature');
       const {mode, ...overrides} = opts;
       const checked = validate({order:c.order, ...overrides});
@@ -86,20 +89,21 @@ export function pinnedModel(config: ClassifierConfig | undefined) {
   return config?.order.length === 1 && id?.includes('/') ? id : undefined;
 }
 
-export function featureConfig(name: Feature, config = classifierConfig()): Required<FeatureOptions> {
+export function featureConfig(name: LiveFeature, config = classifierConfig()): Required<FeatureOptions> {
+  if (!features.includes(name)) return {mode:'off', order:[], threshold:0.8, timeoutMs:2500};
   const entry = config?.features?.[name];
   const options = typeof entry === 'string' ? {mode:entry} : entry;
   const legacy = name === 'output' ? config?.outputFilter : name === 'memory' && config?.memory !== undefined ? (config.memory ? 'on' : 'off') : undefined;
   const order = config && pinnedModel(config) ? config.order : options?.order ?? config?.order ?? [];
   return {
-    mode: config && order.length ? options?.mode ?? legacy ?? 'auto' : 'off',
+    mode: config && order.length ? options?.mode ?? legacy ?? 'local' : 'off',
     order,
     threshold: options?.threshold ?? config?.threshold ?? 0.8,
     timeoutMs: options?.timeoutMs ?? config?.timeoutMs ?? 2500,
   };
 }
 
-export async function setFeatureMode(name: Feature, mode: Mode, order?: string[]) {
+export async function setFeatureMode(name: LiveFeature, mode: Mode, order?: string[]) {
   const config = classifierConfig();
   if (!config) throw new Error('Invalid classifier.json');
   const old = config.features?.[name];
@@ -110,12 +114,12 @@ export async function setFeatureMode(name: Feature, mode: Mode, order?: string[]
   await saveClassifier({...config, features:{...config.features,[name]:value}});
 }
 
-export function policyKey(name: Feature) {
+export function policyKey(name: LiveFeature) {
   const config = classifierConfig();
   return JSON.stringify([configPath(),featureConfig(name,config)]);
 }
 
 // Snapshot before dispatch: the successful warm-up must not affect its own event.
-export function preview(name: Feature, mode: Mode) {
+export function preview(name: LiveFeature, mode: Mode) {
   return mode === 'shadow' || (mode === 'auto' && !hasSample(name, policyKey(name)));
 }

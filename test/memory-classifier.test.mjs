@@ -23,9 +23,9 @@ async function fixture(t, mode) {
   const options = {mode, order: ['demo'], threshold: 0.9, timeoutMs: 250};
   await writeFile(join(dir, 'classifier.json'), JSON.stringify({order: ['other'], features: {memory: options}}));
   const hooks = {}, notices = [], requests = [];
-  let command, tool;
+  let command;
   memory({
-    on(name, fn) { hooks[name] = fn; }, registerTool(spec) { tool=spec; },
+    on(name, fn) { hooks[name] = fn; },
     registerCommand(name, spec) { if (name === 'memory') command = spec.handler; },
   });
   const ctx = {
@@ -41,7 +41,7 @@ async function fixture(t, mode) {
     },
   };
   const api = {
-    notices, requests, cwd: ctx.cwd, tool: params => tool.execute("fixture",params,undefined,undefined,ctx),
+    notices, requests, cwd: ctx.cwd,
     configure: mode => writeFile(join(dir, 'classifier.json'), JSON.stringify({order: ['other'], features: {memory: {...options, mode}}})),
     confirm: fn => { ctx.ui.confirm = fn; },
     command: args => command(args, ctx),
@@ -164,21 +164,23 @@ test('explicit review suggests duplicates, contradictions and outdated notes wit
 
 test('conditional notes round-trip, distinguish conditions, and never leak a lesson to recall or review',async t=>{
   const f = await fixture(t,'on');
-  const rule = {action:'add',trigger:'When deploying React widgets',lesson:'Private guidance for legacy mobile apps',
+  const rule = {trigger:'When deploying React widgets',text:'Private guidance for legacy mobile apps',
     description:'Private title',tags:['private-tag']};
-  const saved = await f.tool(rule);
-  assert.equal(saved.details.duplicate,false);
-  assert.doesNotMatch(saved.details.memory.id,/private/);
-  assert.equal((await f.tool(rule)).details.duplicate,true);
-  assert.equal((await f.tool({...rule,trigger:'When importing CSV files'})).details.duplicate,false);
+  const saved = await store.addMemory(f.cwd,rule);
+  assert.equal(saved.duplicate,false);
+  assert.doesNotMatch(saved.memory.id,/private/);
+  assert.equal((await store.addMemory(f.cwd,rule)).duplicate,true);
+  assert.equal((await store.addMemory(f.cwd,{...rule,trigger:'When importing CSV files'})).duplicate,false);
   const all = await store.loadAll(f.cwd);
   assert.equal(all.length,2);
-  assert.equal(all.find(m=>m.trigger===rule.trigger).text,rule.lesson);
+  assert.equal(all.find(m=>m.trigger===rule.trigger).text,rule.text);
   assert.equal(store.searchMemories(all,'private guidance').length,2);
   assert.equal(await f.recall('legacy mobile apps'),undefined);
   assert.equal(f.requests.length,0);
   f.answer = relevance(()=>0.99);
   assert.match(await f.recall('deploying React widgets'),/Condition: When deploying React widgets; lesson \(private-tag\): Private guidance/);
+  assert.equal(f.requests.length,0);
+  await f.recall('deploying React');
   assert.equal(f.requests[0].state.candidates.length,1);
   assert.equal(f.requests[0].state.candidates[0].description,rule.trigger);
   assert.doesNotMatch(JSON.stringify(f.requests[0].questions),/React widgets/);
@@ -187,25 +189,27 @@ test('conditional notes round-trip, distinguish conditions, and never leak a les
   assert.doesNotMatch(JSON.stringify(f.requests),/private/i);
 });
 
-test('strong rules use the selected Jev and a successful preview before automatic injection',async t=>{
+test('exact rules are local; partial matches still need a successful preview',async t=>{
   const f = await fixture(t,'off');
   await writeFile(join(process.env.PI_CODING_AGENT_DIR,'classifier.json'),JSON.stringify({order:['demo'],features:{memory:'auto'}}));
   await f.command('rule При сборке пакета => Использовать pnpm');
   assert.match(f.notices.at(-1),/Saved/);
   f.answer = relevance(() => 0.99);
-  assert.equal(await f.recall('При сборке пакета'),undefined);
-  assert.match(f.notices.at(-1),/shadow/);
   assert.match(await f.recall('При сборке пакета'),/Использовать pnpm/);
+  assert.equal(f.requests.length,0);
+  assert.equal(await f.recall('При сборке пакетов'),undefined);
+  assert.match(f.notices.at(-1),/shadow/);
+  assert.match(await f.recall('При сборке пакетов'),/Использовать pnpm/);
   assert.equal(await f.recall('pnpm'),undefined);
   assert.equal(f.requests.length,1);
   assert.doesNotMatch(JSON.stringify(f.requests),/pnpm/);
   f.answer = relevance(() => 0.01);
-  assert.equal(await f.recall('При сборке пакета библиотеки'),undefined);
+  assert.equal(await f.recall('При сборке пакетов библиотеки'),undefined);
   assert.equal(f.requests.length,2);
   await f.command('rule incomplete =>');
+  assert.match(f.notices.at(-1),/Usage: \/memory rule/);
   await f.command('rule a condition => token=123456789012345');
-  assert.equal((await f.tool({action:'add',lesson:'no condition'})).isError,true);
-  assert.equal((await f.tool({action:'add',trigger:'one',text:'two',lesson:'three'})).isError,true);
+  assert.match(f.notices.at(-1),/Refusing to store a secret/);
   assert.equal((await store.loadAll(f.cwd)).length,1);
 });
 
@@ -215,12 +219,14 @@ test('rules do not fire on the opposite phase or a changed trigger behind a cach
   f.answer = relevance(()=>1);
   assert.equal(await f.recall('After schema migration'),undefined);
   assert.match(await f.recall('Before schema migration'),/Snapshot the database/);
+  assert.equal(f.requests.length,0);
+  assert.match(await f.recall('schema migration'),/Snapshot the database/);
   assert.equal(f.requests.length,1);
   const path = join(store.projectMemoryDir(f.cwd),memory.id+'.md');
   const body = await readFile(path,'utf8');
   await writeFile(path,body.replace('trigger: "Before schema migration"','trigger: "Before schema migration in staging"'));
   f.answer = relevance(()=>0);
-  assert.equal(await f.recall('Before schema migration'),undefined);
+  assert.equal(await f.recall('schema migration'),undefined);
   assert.equal(f.requests.length,2);
 });
 
@@ -258,4 +264,39 @@ test('stats count injected notes, not searches, shadow proposals or implicit suc
   assert.match(f.notices.at(-1),/recalls 1 · yes 1 · no 3/);
   assert.doesNotMatch(f.notices.at(-1),/possibly stale/);
   assert.equal((await store.loadAll(f.cwd)).length,2);
+});
+
+test('whole words, single clear note and exact rules work locally; competing notes go to Jev',async t=>{
+  const f = await fixture(t,'on');
+  await store.addMemory(f.cwd,{text:'Raven billing smoke test: A-19'});
+  assert.equal(await f.recall('bill'),undefined);
+  assert.match(await f.recall('Raven billing'),/A-19/);
+  await store.addMemory(f.cwd,{trigger:'amber queue escalation',text:'AQ-793'});
+  await store.addMemory(f.cwd,{text:'Other project: archive billing invoices'});
+  assert.match(await f.recall('What is the amber queue escalation code? From project notes. No tools.'),/AQ-793/);
+  assert.equal(f.requests.length,0);
+  await store.addMemory(f.cwd,{text:'Raven billing smoke test: B-12'});
+  f.answer = relevance(c=>c.description.includes('B-12')?1:0);
+  assert.match(await f.recall('Raven billing'),/B-12/);
+  assert.equal(f.requests.length,1);
+  await f.configure('off');
+  assert.match(await f.recall('amber queue escalation'),/AQ-793/);
+  assert.equal(await f.recall('not amber queue escalation'),undefined);
+  await store.addMemory(f.cwd,{trigger:'amber queue escalation',text:'AQ-004'});
+  assert.equal(await f.recall('amber queue escalation'),undefined);
+  assert.equal(f.requests.length,1);
+});
+
+test('local memory retains competing notes, reviews locally and can opt into shadow', async t => {
+  const f = await fixture(t,'local');
+  for (const code of ['A-18','B-95']) await store.addMemory(f.cwd,{text:'North depot receipt: '+code});
+  const notes = await f.recall('North depot receipt');
+  assert.match(notes,/A-18/);
+  assert.match(notes,/B-95/);
+  await f.command('review');
+  assert.equal(f.requests.length,0);
+  await f.configure('shadow');
+  f.answer = relevance(()=>0.99);
+  assert.equal(await f.recall('North depot receipt'),notes);
+  assert.equal(f.requests.length,1);
 });

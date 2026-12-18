@@ -1,3 +1,6 @@
+import { recordSavings } from '../lib/local-savings.ts';
+import { sourceDump, sourcePreview } from './bash-preview.ts';
+import { featureConfig } from '../lib/classifier-config.ts';
 import { open } from "node:fs/promises";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -19,8 +22,8 @@ export async function readHead(path: string, maxLines = HEAD_LINES, maxBytes = H
 interface Truncation { truncated?: boolean; totalLines?: number; outputLines?: number }
 
 export default function bashHeadTail(pi: ExtensionAPI) {
-  pi.on("tool_result", async (event) => {
-    if (event.toolName !== "bash") return;
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.toolName !== "bash" || event.parentToolCallId !== undefined) return;
     const details = event.details as { fullOutputPath?: string; truncation?: Truncation } | undefined;
     const path = details?.fullOutputPath;
     const truncation = details?.truncation;
@@ -33,6 +36,22 @@ export default function bashHeadTail(pi: ExtensionAPI) {
     try {
       const head = await readHead(path);
       if (!head.trim()) return;
+      const mode = featureConfig('output').mode;
+      if (!event.isError && mode !== 'off' && mode !== 'shadow' && sourceDump(event.input?.command)) {
+        // Pi already spooled the original. Replace its tail notice rather than
+        // claiming the entire native tail is still visible.
+        const marker = part.text.lastIndexOf('\n\n[Showing lines ');
+        if (marker > 0 && part.text.endsWith('Full output: ' + path + ']')) {
+          const page = sourcePreview(head + '\n' + part.text.slice(0,marker), true);
+          if (page) {
+            const output = page + '\n[Full output: ' + path + ']';
+            // Compare against Pi's native tail, not the full spooled file.
+            recordSavings(ctx?.sessionManager?.getSessionId(), 'Bash source', Buffer.byteLength(part.text) - Buffer.byteLength(output));
+            part.text = output;
+            return;
+          }
+        }
+      }
       const prefix = `[first lines of output]\n${head}\n[... middle omitted; full output: ${path}]\n\n[last lines]\n`;
       part.text = prefix + part.text;
     } catch { /* Keep the original tail if the full log disappeared. */ }

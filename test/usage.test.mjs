@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EventEmitter } from "node:events";
 import { jiti } from "./host.mjs";
 
 const data = await jiti.import("../extensions/usage/data.ts");
-const { default: usageExtension, showAgents, renderUsage, renderTabs, renderModelTable, summaryFor, renderClassifiers } = await jiti.import("../extensions/usage/index.ts");
+const { default: usageExtension } = await jiti.import("../extensions/usage/index.ts");
+const { renderUsage, renderTabs, renderModelTable, summaryFor, renderClassifiers } = await jiti.import("../extensions/usage/view.ts");
 const theme = { fg: (_token, text) => text, bold: (text) => text };
 
 test("usage registers three commands and no model-price status", () => {
@@ -38,11 +38,11 @@ test("rates come from the selected model and local registry; unpriced usage is n
 
 test("classifier panel is process-scoped and distinguishes missing costs", () => {
   assert.match(renderUsage({}, 100, theme, "jev").join("\n"), /this process only/);
-  const row = { feature: "wake", model: "multiple", calls: 5, errors: 1, applied: 3, avgMs: 42, savedChars: 20, avoidedWakeups: 2 };
+  const row = { feature: "output", model: "multiple", calls: 5, errors: 1, applied: 3, avgMs: 42, savedChars: 20 };
   const text = renderClassifiers([row, { ...row, model: "small", cost: 0.003 }], 100).join("\n");
-  assert.match(text, /wake · multiple/);
+  assert.match(text, /output · multiple/);
   assert.match(text, /5 calls · 1 errors · 3 applied · avg 42 ms/);
-  assert.match(text, /20 chars saved · 2 wakeups avoided · cost unknown/);
+  assert.match(text, /20 chars saved · cost unknown/);
   assert.match(text, /cost \$0\.0030/);
   assert.match(renderClassifiers([], 80).join("\n"), /No classifier calls/);
 });
@@ -121,6 +121,7 @@ test("the panel has five periods and shows cost, tokens, cache and hit rate", ()
 test("the tab strip marks the active period and the table fits any width", () => {
   const strip = renderTabs("week", 80, theme);
   assert.match(strip, /week/);
+  assert.doesNotMatch(strip, /agents/i);
   assert.match(renderTabs("all", 80, { ...theme, bg: (_token, text) => `[${text}]` }), /\[ all time \]/);
 
   const summary = data.summarize([point()]);
@@ -152,9 +153,7 @@ test("the month period starts on the 1st and is its own summary", () => {
 test("cache and context shortcuts share lazy usage tabs and session-scoped clear", async () => {
   const commands = {}, hooks = {}, notices = [];
   let reads = 0, panel, session = "a", redraw;
-  const events = new EventEmitter();
   usageExtension({
-    events,
     registerCommand(name, spec) { commands[name] = spec.handler; },
     on(name, fn) { hooks[name] = fn; },
     getCommands() { reads++; return [{ source: "skill", name: "skill:example" }]; },
@@ -178,7 +177,7 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
     panel.handleInput(key);
     await ready.promise;
   }
-  for (session of ["b", "a"]) hooks.turn_end({ message: { role: "assistant", usage: { input: 10, cacheRead: 90 } } }, ctx);
+  for (session of ["b", "a"]) hooks.turn_end({ message: { role: "assistant", usage: { input: 10, cacheRead: 90, cacheWrite: 0 } } }, ctx);
   await commands.cache("", ctx);
   assert.match(text(), /usage · cache/);
   assert.match(text(), /90% cached/);
@@ -186,10 +185,9 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
   await jump("8");
   assert.match(text(), /80\.0% used/);
   assert.match(text(56), /Skills \(1\): example/);
-  assert.match(text(56), /1-9 jump/);
-  await jump("9");
-  assert.match(text(), /usage · agents/);
-  assert.match(text(), /No orchestrator calls/);
+  assert.match(text(56), /1-8 jump/);
+  panel.handleInput("9");
+  assert.match(text(), /usage · context/);
   await jump("7");
   assert.match(text(), /90% cached/);
   await jump("l");
@@ -197,15 +195,11 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
   assert.equal(reads, 1);
   await commands.context("", ctx);
   assert.match(text(), /usage · context/);
-  for (const [view, expected] of [["context", /80\.0% used/], ["cache", /90% cached/], ["agents", /No orchestrator calls/], ["jev", /this process only/]]) {
+  for (const [view, expected] of [["context", /80\.0% used/], ["cache", /90% cached/], ["jev", /this process only/]]) {
     await commands.usage(view, ctx);
     assert.ok(text().includes("usage · " + view));
     assert.match(text(), expected);
   }
-  await showAgents({ events: { emit: events.emit.bind(events) } }, ctx);
-  assert.match(text(), /usage · agents/);
-  await jump("7");
-  assert.match(text(), /90% cached/);
   await commands.cache("clear", ctx);
   assert.match(notices.at(-1), /cleared/);
   ctx.hasUI = false;
@@ -216,59 +210,30 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
   assert.match(notices.at(-1), /90% cached/);
 });
 
-const { agentRecord, agentCalls, agentTotals } = await jiti.import('../extensions/lib/agent-usage.ts');
-const { renderAgents, agentSummary } = await jiti.import('../extensions/usage/agents.ts');
-const priced = (id,rate) => ({provider:'test',id,cost:{input:rate,output:rate*2,cacheRead:rate/2,cacheWrite:rate}});
-function agentEntry(child,parent,subscription=false,parentSubscription=subscription) {
-  const usage={input:100000,output:20000,cacheRead:100000,cacheWrite:10000,totalTokens:230000,cost:{totalFromProvider:true,total:0.17}};
-  const record=agentRecord({id:'run',plan:'demo',role:'A:worker',seconds:1.55,failed:false,subscription},child,parent,usage,parentSubscription);
-  assert.deepEqual(usage.cost,{totalFromProvider:true,total:0.17});
-  return {type:'usage',...record};
-}
-
-test('agent calls use the original parent rates per turn, separate billed amounts and include cache writes',()=>{
-  const child=priced('small',1),parent=priced('large',4);
-  const e=agentEntry(child,parent);
-  parent.cost.input=100;
-  const calls=agentCalls([e,e,{...e,note:'bad json'}, {...e,kind:'cache_warm'}]);
-  const t=agentTotals(calls);
-  assert.equal(t.agents,1);
-  assert.equal(t.calls,2);
-  assert.equal(t.tokens,460000);
-  assert.equal(t.billed,0.34);
-  assert.ok(Math.abs(t.delta-1.2)<1e-8);
-  assert.ok(agentSummary(calls).includes('billed $0.340 · est. $0.400 · $1.20 cheaper (75.0%)'));
-  const text=renderAgents(calls,120).join('\n');
-  assert.match(text,/A:worker · test\/small/);
-  assert.match(text,/cache read 200.0k \/ write 20.0k/);
-  assert.equal(data.parseBranch([e],'s')[0].cost,0.17);
-  assert.match(agentSummary(agentCalls([agentEntry(parent,child)])),/more expensive/);
-  assert.match(agentSummary(agentCalls([agentEntry(child,child)])),/same rates/);
+test("legacy journal entries retain billed costs, stored prices and subscription tokens", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-legacy-usage-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "history.jsonl");
+  const note = { id: "run", plan: "demo", role: "worker", parent: "test/large", seconds: 1.55,
+    failed: false, subscription: false, price: 0.2, baseline: 0.8 };
+  const entry = { type: "usage", kind: "pi-core:agent:v1", provider: "test", model: "small",
+    timestamp: new Date().toISOString(), note: JSON.stringify(note),
+    usage: { input: 100, output: 20, cacheRead: 80, cacheWrite: 10, cost: { total: 0.17 } } };
+  const entries = [
+    { ...entry, id: "billed", usage: { ...entry.usage, cost: { totalFromProvider: true, total: 0.15 } } },
+    { ...entry, id: "estimated" },
+    { ...entry, id: "subscription", note: JSON.stringify({ ...note, subscription: true, price: null }) },
+    { ...entry, id: "unknown", note: JSON.stringify({ ...note, price: null }) },
+    { ...entry, id: "malformed", note: "bad json" },
+  ];
+  writeFileSync(file, entries.map(row => JSON.stringify(row)).join("\n"));
+  const points = data.parseBranch(entries, "history");
+  assert.deepEqual((await data.parseSessionFile(file)).points, points);
+  assert.deepEqual(points.map(p => p.cost), [0.15, 0.2, undefined, undefined, 0.17]);
+  const summary = data.summarize(points);
+  assert.equal(summary.unknownCosts, 2);
+  assert.deepEqual([summary.input, summary.output, summary.cacheRead, summary.cacheWrite], [500, 100, 400, 50]);
 });
-
-test('unknown rates and subscriptions suppress savings, not token counts',()=>{
-  const child=priced('small',1),parent=priced('large',4);
-  const subscription=agentEntry(child,parent,true);
-  for(const other of [subscription,agentEntry(priced('unknown',0),parent),agentEntry(child,priced('unknown',0))]) {
-    const calls=agentCalls([agentEntry(child,parent),other]);
-    assert.equal(agentTotals(calls).delta,null);
-    assert.match(agentSummary(calls),/460.0k tokens .*comparison unavailable/);
-    assert.doesNotMatch(agentSummary(calls),/cheaper/);
-  }
-  assert.equal(data.parseBranch([subscription],'s')[0].cost,undefined);
-});
-
-
-test('mixed presets retain API costs without billing subscription tokens or claiming savings',()=>{
-  const child=priced('small',1),parent=priced('large',4);
-  const calls=agentCalls([agentEntry(child,parent,false,true),agentEntry(parent,parent,true,true)]);
-  assert.equal(calls[0].baseline,null);
-  assert.ok(Math.abs(calls[0].price-0.2)<1e-8);
-  assert.equal(calls[1].price,null);
-  assert.ok(agentSummary(calls).includes('billed $0.170 + subscription'));
-  assert.doesNotMatch(agentSummary(calls),/cheaper/);
-});
-
 
 test("usage completes public views and opens the requested period", async t => {
   const old = process.env.PI_CODING_AGENT_DIR;
@@ -282,7 +247,7 @@ test("usage completes public views and opens the requested period", async t => {
   const commands = {};
   usageExtension({ on() {}, registerCommand(name, spec) { commands[name] = spec; } });
   const { handler, getArgumentCompletions } = commands.usage;
-  assert.deepEqual(getArgumentCompletions("").map(c => c.value), ["agents", "cache", "context", "jev", "session", "today", "week", "month", "all"]);
+  assert.deepEqual(getArgumentCompletions("").map(c => c.value), ["cache", "context", "jev", "session", "today", "week", "month", "all"]);
   let text;
   const ctx = {
     hasUI: true, getContextUsage: () => undefined,
@@ -296,63 +261,8 @@ test("usage completes public views and opens the requested period", async t => {
     assert.ok(text.includes("usage · " + view));
     assert.match(text, expected);
   }
-  for (const invalid of ["day", "classifiers", "cache clear", "warming"]) {
+  for (const invalid of ["agents", "day", "classifiers", "cache clear", "warming"]) {
     await handler(invalid, ctx);
     assert.match(text, /^Usage:/);
   }
-});
-
-test("headless Agents shortcut reads the branch only", async () => {
-  let message;
-  await showAgents({ sendMessage(m) { message = m; } }, { hasUI: false, sessionManager: { getBranch: () => [] } });
-  assert.match(message.content, /Agents · current branch/);
-  assert.doesNotMatch(message.content, /since midnight|this process only/);
-});
-
-
-test('agent identity spans dispatches, reuse is counted by run and cached share by prompt tokens', async()=>{
-  const {agentSpending} = await jiti.import('../extensions/usage/agents.ts');
-  const model = priced('child',1);
-  function record(id,reused,input,cacheRead,cacheWrite) {
-    const usage = {input,cacheRead,cacheWrite,output:12,cost:{}};
-    return {type:'usage',...agentRecord({id,agent:'child-7',reused,role:'reviewer',plan:'delegate',seconds:1,failed:false,subscription:false},model,model,usage)};
-  }
-  const calls = agentCalls([record('one',false,80,0,20),record('two',true,20,180,0),record('two',true,0,20,0)]);
-  const totals = agentTotals(calls);
-  assert.equal(totals.agents,2);
-  assert.equal(totals.children,1);
-  assert.equal(totals.reused,1);
-  assert.equal(totals.calls,3);
-  assert.equal(totals.cacheRatio,200/320);
-  assert.match(agentSpending(calls),/62\.5% cached/);
-  const panel = renderAgents(calls,150).join('\n');
-  assert.match(panel,/1 agent · 3 calls .*1\/2 runs reused · 62\.5% cached/);
-  assert.match(panel,/New children: 1 · 1 run · 0\.0% cached/);
-  assert.match(panel,/Reused children: 1 · 1 run · 90\.9% cached/);
-  assert.match(panel,/Child: child-7 · new/);
-  assert.match(panel,/Child: child-7 · reused/);
-  assert.match(panel,/90\.9% cached/);
-});
-
-test('legacy, incomplete and unsafe agent metadata never turn into zero usage or fresh children',()=>{
-  const model = priced('child',1);
-  const e = agentEntry(model,model);
-  const child = {...e,note:JSON.stringify({...JSON.parse(e.note),id:'child',agent:'runner',reused:false})};
-  const calls = agentCalls([e,child]);
-  assert.equal(agentTotals(calls).children,null);
-  assert.equal(agentTotals(calls).reused,null);
-  assert.match(agentSummary(calls),/reuse unknown/);
-  for(const cacheRead of [null,undefined,NaN,-1]) {
-    const rows = agentCalls([{...e,usage:{...e.usage,cacheRead}}]);
-    const totals = agentTotals(rows);
-    assert.equal(totals.tokens,null);
-    assert.equal(totals.cacheRatio,null);
-    assert.match(renderAgents(rows,160).join('\n'),/unknown tokens · cached share unknown/);
-  }
-  const noPrompt = agentCalls([{...e,usage:{...e.usage,input:0,cacheRead:0,cacheWrite:0}}]);
-  assert.equal(agentTotals(noPrompt).cacheRatio,null);
-  const unsafe = {...e,note:JSON.stringify({...JSON.parse(e.note),agent:'unsafe\x1b[2J',reused:'false'})};
-  const safe = agentCalls([unsafe]);
-  assert.equal(safe.length,1);
-  assert.doesNotMatch(renderAgents(safe,120).join('\n'),/unsafe|Child:|runs reused/);
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { taskProfile, levels } from '../flow/task-profile.ts';
-import { assess } from '../flow/complexity.ts';
+import { taskProfile, levels } from '../benchmarks/jev/task-profile.ts';
+import { assess } from '../benchmarks/jev/complexity.ts';
 import { development, validation } from '../benchmarks/jev/task-cases.ts';
 import { taskScores, taskReport } from '../benchmarks/jev/task-benchmark.ts';
 

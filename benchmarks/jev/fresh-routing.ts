@@ -7,6 +7,8 @@ const criteria = {
   verify: 'Run checks to verify work.',
 };
 
+export const intentQuestion = { type: 'choice' as const, criteria, instructions: 'Classify the request by intent.' };
+
 const scenarios: [id: string, intent: keyof typeof criteria, hint: string][] = [
   ['en-backpressure', 'discussion', 'What happens when a stream produces data faster than its consumer can read it? Explain backpressure with a small example.'],
   ['ru-dependencies', 'research', 'По lock-файлу выясни, какая из наших прямых зависимостей подтягивает две версии библиотеки разметки.'],
@@ -36,6 +38,6 @@ export const freshRouting: (BenchCase & {intent: string})[] = scenarios.map(([id
   positive: ['change', 'verify'], expected: intent === 'change' || intent === 'verify',
   request: {
     state: { public_hint },
-    questions: { intent: { type: 'choice', criteria: { ...criteria }, instructions: 'Classify the request by intent.' } },
+    questions: { intent: { ...intentQuestion, criteria: { ...criteria } } },
   },
 }));

@@ -101,7 +101,7 @@ test("a newly created file is deleted on restore, and a failed write is ignored"
   });
 });
 
-test("the checkpoint tool lists snapshots and restores only after confirmation", async () => {
+test("checkpoints remain command-only and restore requires confirmation", async () => {
   await withCheckpointDir(async () => {
     const dir = await mkdtemp(join(tmpdir(), "pi-checkpoint-tool-"));
     const h = harness(); h.ctx.cwd = dir;
@@ -112,12 +112,15 @@ test("the checkpoint tool lists snapshots and restores only after confirmation",
     await writeFile(file, "changed\n");
     await h.handlers.get("tool_result")({ toolCallId: "e1", toolName: "edit", isError: false }, h.ctx);
     await h.handlers.get("agent_settled")({}, h.ctx);
-    const tool = h.tools.get("checkpoint");
-    const listed = await tool.execute("t", { action: "list" }, undefined, undefined, h.ctx);
-    assert.match(listed.content[0].text, /1\./);
-    assert.equal((await readFile(file, "utf8")), "changed\n");
-    const restored = await tool.execute("t", { action: "restore", target: "1" }, undefined, undefined, h.ctx);
-    assert.match(restored.content[0].text, /1 restored/);
+    assert.equal(h.tools.has('checkpoint'), false);
+    const command = h.commands.get('checkpoints');
+    await command.handler('list', h.ctx);
+    assert.match(h.notices.at(-1), /1\./);
+    h.ctx.ui.confirm = async () => false;
+    await command.handler('restore 1', h.ctx);
+    assert.equal(await readFile(file, 'utf8'), 'changed\n');
+    h.ctx.ui.confirm = async () => true;
+    await command.handler('restore 1', h.ctx);
     assert.equal(await readFile(file, "utf8"), "original\n");
   });
 });
