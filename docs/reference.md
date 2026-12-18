@@ -1,6 +1,6 @@
 # pi-core reference
 
-[Home](../README.md) · [Extensions](#what-is-inside) · [Commands](#commands) · [Jev](#configuration) · [Environment](#environment) · [Development](#local-checkout)
+[Home](../README.md) · [Benchmarks](benchmarks.md) · [Extensions](#what-is-inside) · [Commands](#commands) · [Jev](#configuration) · [Environment](#environment) · [Development](#local-checkout)
 
 ## What is inside
 

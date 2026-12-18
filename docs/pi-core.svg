@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="320" viewBox="0 0 1080 320" role="img" aria-labelledby="title desc">
-  <title id="title">pi-core — Keep the signal.</title>
+  <title id="title">pi-core — Less context. More coding.</title>
   <desc id="desc">Example of a compact test log. The first and last tests and the summary stay visible. A marker replaces 98 passing test lines.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="0.35"><stop stop-color="#0a1220"/><stop offset="1" stop-color="#102c36"/></linearGradient>
@@ -9,9 +9,9 @@
   <rect width="1080" height="320" rx="20" fill="url(#dots)"/>
   <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace">
     <path d="M59 68l14 12-14 12m22 0h19" fill="none" stroke="#5eead4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="118" y="87" font-size="17" letter-spacing="3" fill="#93c5d3">PI EXTENSIONS</text>
+    <text x="118" y="87" font-size="17" letter-spacing="3" fill="#93c5d3">FOR THE PI CODING AGENT</text>
     <text x="52" y="185" font-weight="700" font-size="92" letter-spacing="-6" fill="#f1f5f9">pi<tspan fill="#5eead4">-</tspan>core</text>
-    <text x="58" y="246" font-size="30" fill="#b7d2df">Keep the signal.</text>
+    <text x="58" y="246" font-size="26" fill="#b7d2df">Less context. More coding.</text>
     <g transform="translate(504 34)">
       <rect width="528" height="252" rx="14" fill="#080f1c" stroke="#345363" stroke-width="2"/>
       <path d="M1 52h526" stroke="#263c4c"/>

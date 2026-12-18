@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="384" viewBox="0 0 1080 384" role="img" aria-labelledby="title desc">
+  <title id="title">Tokens per accepted task</title>
+  <desc id="desc">Vanilla Pi versus pi-core Local: 27,032 versus 13,514 tokens overall and 13,618 versus 10,142 on the subset. All bars use the same scale.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.35"><stop stop-color="#0a1220"/><stop offset="1" stop-color="#102c36"/></linearGradient>
+  </defs>
+  <rect width="1080" height="384" rx="20" fill="url(#bg)"/>
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" fill="#e6f4fb">
+    <text x="44" y="49" font-size="21" fill="#5eead4" text-anchor="start">TOKENS PER ACCEPTED TASK</text>
+    <text x="1036" y="49" font-size="21" fill="#a5c5d6" text-anchor="end">GPT-6 Astra</text>
+    <text x="44" y="104" font-size="25" fill="#e6f4fb" text-anchor="start">All 29 trials</text>
+    <text x="1036" y="104" font-size="26" fill="#5eead4" text-anchor="end">−50.0%</text>
+    <text x="44" y="148" font-size="22" fill="#a5c5d6" text-anchor="start">Vanilla Pi</text>
+    <rect x="248" y="129" width="646" height="19" rx="7" fill="#203c4b"/>
+    <rect x="248" y="129" width="646" height="19" rx="7" fill="#91aeca"/>
+    <text x="1036" y="148" font-size="23" fill="#e6f4fb" text-anchor="end">27,032</text>
+    <text x="44" y="187" font-size="22" fill="#a5c5d6" text-anchor="start">pi-core Local</text>
+    <rect x="248" y="168" width="646" height="19" rx="7" fill="#203c4b"/>
+    <rect x="248" y="168" width="323" height="19" rx="7" fill="#5eead4"/>
+    <text x="1036" y="187" font-size="23" fill="#e6f4fb" text-anchor="end">13,514</text>
+    <text x="44" y="263" font-size="25" fill="#e6f4fb" text-anchor="start">23 trials without three large-input cases</text>
+    <text x="1036" y="263" font-size="26" fill="#5eead4" text-anchor="end">−25.5%</text>
+    <text x="44" y="307" font-size="22" fill="#a5c5d6" text-anchor="start">Vanilla Pi</text>
+    <rect x="248" y="288" width="646" height="19" rx="7" fill="#203c4b"/>
+    <rect x="248" y="288" width="325" height="19" rx="7" fill="#91aeca"/>
+    <text x="1036" y="307" font-size="23" fill="#e6f4fb" text-anchor="end">13,618</text>
+    <text x="44" y="346" font-size="22" fill="#a5c5d6" text-anchor="start">pi-core Local</text>
+    <rect x="248" y="327" width="646" height="19" rx="7" fill="#203c4b"/>
+    <rect x="248" y="327" width="242" height="19" rx="7" fill="#5eead4"/>
+    <text x="1036" y="346" font-size="23" fill="#e6f4fb" text-anchor="end">10,142</text>
+  </g>
+</svg>

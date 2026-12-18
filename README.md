@@ -1,12 +1,10 @@
 # pi-core
 
-[![pi-core — Keep the signal. Example: 100 passing tests condensed to the first result, an omission count, the last result and the summary.](docs/pi-core.svg)](docs/reference.md#output-filtering)
+[![pi-core — Less context. More coding. A sample test log replaces 98 passing results with one line.](docs/pi-core.svg)](#how-it-works)
 
-**Keep working while the tests run. Pick up tomorrow without explaining the project again.**
+**Keep the failure, skip the noise.** `pi-core` gives the [Pi coding agent](https://github.com/earendil-works/pi) shorter tool results, project memory and background jobs. One agent investigates, edits and tests. No second model is required.
 
-`pi-core` brings context filtering, background jobs, project memory and reversible edits to the [Pi coding agent](https://github.com/earendil-works/pi). The default Unix setup starts with seven tools: `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`.
-
-[Install](#install) · [Try it](#try-it) · [Commands](docs/reference.md#commands) · [Privacy](#what-leaves-your-machine)
+[Install](#install) · [Benchmarks](#benchmarks) · [Try it](#try-it) · [Commands](docs/reference.md#commands) · [Privacy](#what-leaves-your-machine)
 
 ## Install
 
@@ -14,63 +12,67 @@
 pi install git:github.com/danilrwx/pi-core.git
 ```
 
-Run `/reload` in Pi. Open `/context` to see the tools and skills available in your session.
+Run `/reload` in Pi. Open `/context` to check your tools and skills.
 
-Requires Pi **1.10.0+** and Node.js **22.19+**. Background jobs need Unix. Install `golangci-lint` for automatic Go checks. No other extension package is required.
+Requires Pi **1.10.0+** and Node.js **22.19+**. Background jobs need Unix. Install `golangci-lint` if you want automatic Go checks.
 
-> **Local by default.** Memory and output filters need no classifier. Existing explicit Jev settings still apply. Check `/jev status` before use: even previews can make billable requests. [Data and controls](docs/reference.md#jev-routing).
+## Benchmarks
+
+In a controlled comparison with GPT-6 Astra, both Vanilla Pi and pi-core Local passed **29 of 29 matched trials**. Local used **50.0% fewer tokens per accepted task**, including cached input. Without the large Go file, the forced file dump and the ten-turn Git review, the reduction was **25.5%**.
+
+[![Vanilla Pi vs. pi-core Local: 27,032 vs. 13,514 tokens per accepted task overall, and 13,618 vs. 10,142 on the subset.](docs/benchmarks.svg)](docs/benchmarks.md)
+
+Local took longer overall (722 vs. 666 seconds) and used 7.9% more tokens on the empty-IP fix. These are results from two repeats per scenario on a development snapshot, not a prediction of your bill.
+
+[All 15 scenarios and three configurations](docs/benchmarks.md) · [Session data (CSV)](docs/benchmarks.csv)
 
 ## Try it
 
-Suppose a parser test fails only on the second run. Ask Pi:
+Ask Pi to investigate a flaky test while the suite runs:
 
-> Run the parser suite twice as a background job. While it runs, find where it stores state. Don't edit anything yet.
+> Run the parser suite twice as a background job. While it runs, find where the parser stores state. Don't edit anything yet.
 
-Open `/jobs` to see what's running. Pi reports completion without you asking for updates. If you have a side question, ask it without adding a detour to the main conversation:
+Open `/jobs` to check progress. Pi reports completion automatically. For a side question that stays out of the main conversation, try:
 
 ```text
 /btw Which state could survive between two tests in the same process?
 ```
 
-Correct a project preference in ordinary chat. Pi saves clear corrections locally and uses the latest version in future sessions:
+If Pi chooses the wrong package manager, tell it `No, use pnpm instead of npm.` Pi saves clear corrections as local project notes and uses the latest version in future sessions.
 
-```text
-No, use pnpm instead of npm.
-```
+## How it works
 
-## What changes in a long session
+![One Pi agent uses local context filters, project memory and workflow tools.](docs/architecture.svg)
 
-| When you need to… | Use | What you get |
+The default Unix setup starts with seven tools: `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`.
+
+| When Pi encounters… | What changes | How to see more |
 |---|---|---|
-| Understand a large file | `bash` · `read` | Large source reads start with a preview. Search with `rg -n` or continue by offset. |
-| Keep working during a build | `background_job` · `/jobs` | Completion messages, private logs and a way to stop the job. |
-| Find the useful part of a log | `/output` · `/output show` | Condensed runs of routine output with a link back to the original. |
-| Catch an edit made elsewhere | `/guards` | A stale-read check before Pi edits a file it read earlier. |
-| Back out a change | `/checkpoints list` · `/rewind` | Restore tracked file edits, with the option to rewind the conversation too. |
-| Recover an earlier decision | `/resume` · `/memory search` | Reopen a previous session or search your Markdown notes. |
-| See where the budget went | `/usage` | Local reductions by category, five time ranges, Jev activity, cache history and context. Try `/usage today` or `/usage cache`. |
+| A large source file | An unbounded read starts with a preview. | Ask for a line range or search with `rg -n`. |
+| A long test log | Recognized passing runs collapse to endpoints and counts. Failed commands bypass this filter. | Use `/output show <id>` from the result. |
+| A familiar project | Pi retrieves relevant Markdown notes. | Search with `/memory search` or reopen a session with `/resume`. |
+| A multi-step task | The checklist shows progress and why work paused. | Open `/tasks` or `/todos`. Press `Alt+T` to collapse it. |
+| An unexpected edit | Pi checks for changes since its last read and snapshots files before edits. | Inspect `/guards` and `/checkpoints list`. Restore with `/rewind`. |
 
-[All 12 bundled extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/)
+The banner illustrates a synthetic test run. For condensed shell results, Pi keeps up to 12 originals in memory for up to 30 minutes. When available, `output_read` lets the model search an original without rerunning the command. Nested `codemode` calls keep their original output.
 
-## Fewer log lines, with a way back
+[All 12 extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/) · [Filter rules and recovery](docs/reference.md#output-filtering)
 
-The banner shows a synthetic `node --test` run through the [output formatter](extensions/output/compact.ts). With filtering active and the category approved, **100 passing test lines become three**: the first result, an omission count and the last result. The summary stays visible. Failed commands bypass this filter.
+## Measure your own session
 
-Repeated identical lines and progress updates can collapse locally without Jev. Large `cat` dumps of source files show a preview with a recovery link. Nested `codemode` calls keep their original output.
+Open `/usage` after a long build or a large read. The session view shows how many **UTF-8 bytes** each local filter removed in the current process. These counters do not measure provider tokens or money saved.
 
-Need the full log? Use the `/output show <id>` command shown with the result. After the first reduction, the model can use `output_read` if allowed to search or fetch a range without running the command again. Pi keeps the last 12 originals in memory for up to 30 minutes. Use `/output status` to compare text sizes and see how often the model retrieved original output. Token estimates are separate from provider usage. `/cache` shows changes to the request prefix. Use `/output local` to keep local filters without Jev, or `/output off` to disable filtering.
+![Illustrative /usage panel with synthetic counts for reads, tests and Git status.](docs/usage.svg)
+
+Use `/output status` to check how often Pi retrieved originals, `/usage today` for daily totals and `/cache` to investigate changes to the request prefix.
 
 ## What leaves your machine
 
-- **Jev is a classifier, not your chat model.** For shell filtering, it sees counts and fixed questions, not commands or log text. If classification fails, Pi keeps the original result.
-- **Ambiguous memory matches can use Jev.** Its provider can differ from your chat provider. It can receive queries and note summaries. Skill selection does not call Jev. Use `/jev feature memory off` to disable memory checks. [Data and controls](docs/reference.md#jev-routing)
-- **Side questions are model requests.** `/btw` sends your question with the latest main-session request. It runs no tools and doesn't append the exchange to the main history.
+- **Local by default** applies to filtering and memory retrieval. Your chat model still receives the conversation, including selected notes and tool results.
+- **Jev is optional.** Existing explicit settings still apply. Check `/jev status` before use. Even previews can incur charges. For shell filtering, Jev receives counts and fixed questions, not commands or log text. For ambiguous memory matches, it can receive queries and note summaries. Skill selection does not use Jev.
+- **Side questions are separate model requests.** `/btw` sends your question with the latest main-session request. It runs no tools and does not append the exchange to the main history.
 
-## Track a task without leaving the conversation
-
-The same model investigates, edits and checks the result.
-
-Use `/todos` or `/tasks` to inspect the checklist and see why work paused. Press `Alt+T` to collapse the panel. Background jobs still run independently of the checklist.
+Use `/output local` and `/jev feature memory local` to keep both features local. [Provider settings and controls](docs/reference.md#jev-routing)
 
 ## Know the limits
 

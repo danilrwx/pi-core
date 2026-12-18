@@ -1,0 +1,97 @@
+configuration,scenario,repeat,session,matched,passed,input,cached,output,jev_tokens,total_tokens,astra_calls,jev_responses,estimated_usd,seconds
+Vanilla,pflag: empty IP,a,single,1,1,4380,15868,676,0,20924,6,0,0.0934680,44
+Vanilla,pflag: stable map order,a,single,1,1,4960,23260,1013,0,29233,6,0,0.1235100,41
+Vanilla,Select two skills,a,single,1,1,2472,5326,90,0,7888,2,0,0.0345460,6
+Vanilla,Review a patch,a,single,1,1,667,5159,162,0,5988,3,0,0.0199290,8
+Vanilla,Mixed build log,a,single,0,1,1698,3257,33,0,4988,2,0,0.0218870,5
+Vanilla,Find the current note,a,single,1,1,380,5029,64,0,5473,3,0,0.0120290,7
+Vanilla,Go: concurrent snapshots,a,single,1,1,4510,15565,1046,0,21121,6,0,0.1129650,34
+Vanilla,Conflicting notes,a,single,1,1,427,5076,76,0,5579,3,0,0.0131460,8
+Vanilla,Go: CSV recovery,a,single,1,1,3079,22114,1187,0,26380,7,0,0.1122540,55
+Vanilla,Kubernetes events,a,single,1,1,1092,9837,256,0,11185,5,0,0.0335570,14
+Vanilla,Large Go source,a,single,1,1,13335,76865,807,0,91007,8,0,0.2505650,43
+Vanilla,Forced cat of transport.go,a,single,1,1,14481,35165,112,0,49758,4,0,0.1855750,10
+Vanilla,CI log,a,single,1,1,3229,7983,130,0,11342,3,0,0.0467730,7
+Vanilla,Save and recall a note,a,seed,1,1,187,1536,5,0,1728,1,0,0.0036560,4
+Vanilla,Save and recall a note,a,ask,1,1,245,3262,38,0,3545,2,0,0.0076120,4
+Vanilla,Ten-turn Git review,a,single,1,1,4436,89206,697,0,94339,19,0,0.1684160,52
+Vanilla,pflag: empty IP,b,single,1,1,2817,17747,757,0,21321,6,0,0.0837670,36
+Vanilla,pflag: stable map order,b,single,1,1,4908,23284,964,0,29156,6,0,0.1205640,40
+Vanilla,Select two skills,b,single,1,1,424,7374,90,0,7888,2,0,0.0161140,5
+Vanilla,Review a patch,b,single,1,1,598,5090,153,0,5841,3,0,0.0187200,9
+Vanilla,Mixed build log,b,single,1,1,1698,3257,33,0,4988,2,0,0.0218870,5
+Vanilla,Find the current note,b,single,1,1,380,5029,64,0,5473,3,0,0.0120290,8
+Vanilla,Go: concurrent snapshots,b,single,1,1,2778,16842,1066,0,20686,6,0,0.0979220,35
+Vanilla,Conflicting notes,b,single,1,1,437,5086,86,0,5609,3,0,0.0137560,7
+Vanilla,Go: CSV recovery,b,single,1,1,3062,24242,1192,0,28496,8,0,0.1144620,52
+Vanilla,Kubernetes events,b,single,1,1,1850,14526,377,0,16753,6,0,0.0518760,21
+Vanilla,Large Go source,b,single,1,1,13405,77067,859,0,91331,8,0,0.2540670,40
+Vanilla,Forced cat of transport.go,b,single,1,1,14484,35171,112,0,49767,4,0,0.1856110,11
+Vanilla,CI log,b,single,1,1,3229,7983,131,0,11343,3,0,0.0468230,9
+Vanilla,Save and recall a note,b,seed,1,1,187,1536,5,0,1728,1,0,0.0036560,3
+Vanilla,Save and recall a note,b,ask,1,1,242,3262,35,0,3539,2,0,0.0074320,4
+Vanilla,Ten-turn Git review,b,single,1,1,4451,89349,712,0,94512,19,0,0.1694590,44
+Local,pflag: empty IP,a,single,1,1,3553,17345,691,0,21589,6,0,0.0874250,44
+Local,pflag: stable map order,a,single,1,1,5316,17014,992,0,23322,6,0,0.1197740,41
+Local,Select two skills,a,single,1,1,2617,4940,95,0,7652,3,0,0.0358600,12
+Local,Review a patch,a,single,1,1,1513,2306,150,0,3969,3,0,0.0249360,10
+Local,Mixed build log,a,single,0,1,2607,1094,33,0,3734,2,0,0.0288140,6
+Local,Find the current note,a,single,1,1,1212,0,8,0,1220,1,0,0.0125200,3
+Local,Go: concurrent snapshots,a,single,1,1,2924,11119,1074,0,15117,7,0,0.0940590,39
+Local,Conflicting notes,a,single,1,1,1386,2426,68,0,3880,3,0,0.0196860,9
+Local,Go: CSV recovery,a,single,1,1,3646,15436,1175,0,20257,7,0,0.1106460,57
+Local,Kubernetes events,a,single,1,1,1170,9040,647,0,10857,6,0,0.0530900,23
+Local,Large Go source,a,single,1,1,3246,14428,994,0,18668,8,0,0.0965880,43
+Local,Forced cat of transport.go,a,single,1,1,2233,5391,114,0,7738,4,0,0.0334210,12
+Local,CI log,a,single,1,1,1882,2373,124,0,4379,3,0,0.0273930,10
+Local,Save and recall a note,a,seed,1,1,1096,0,5,0,1101,1,0,0.0112100,4
+Local,Save and recall a note,a,ask,1,1,1164,0,8,0,1172,1,0,0.0120400,3
+Local,Ten-turn Git review,a,single,1,1,3772,48109,724,0,52605,19,0,0.1220290,54
+Local,pflag: empty IP,b,single,1,1,5089,18162,755,0,24006,6,0,0.1068020,35
+Local,pflag: stable map order,b,single,1,1,5411,17188,1088,0,23687,6,0,0.1256980,42
+Local,Select two skills,b,single,1,1,338,4728,90,0,5156,2,0,0.0126080,7
+Local,Review a patch,b,single,1,1,1513,2306,164,0,3983,3,0,0.0256360,11
+Local,Mixed build log,b,single,1,1,2607,1094,33,0,3734,2,0,0.0288140,6
+Local,Find the current note,b,single,1,1,188,1024,8,0,1220,1,0,0.0033040,4
+Local,Go: concurrent snapshots,b,single,1,1,2870,9422,1014,0,13306,6,0,0.0888220,37
+Local,Conflicting notes,b,single,1,1,1386,2426,68,0,3880,3,0,0.0196860,10
+Local,Go: CSV recovery,b,single,1,1,3741,17380,1260,0,22381,8,0,0.1177900,57
+Local,Kubernetes events,b,single,1,1,2146,7969,632,0,10747,6,0,0.0610290,24
+Local,Large Go source,b,single,1,1,3290,14917,922,0,19129,8,0,0.0939170,41
+Local,Forced cat of transport.go,b,single,1,1,2235,5395,114,0,7744,4,0,0.0334450,11
+Local,CI log,b,single,1,1,1880,2371,123,0,4374,3,0,0.0273210,12
+Local,Save and recall a note,b,seed,1,1,1096,0,5,0,1101,1,0,0.0112100,4
+Local,Save and recall a note,b,ask,1,1,1164,0,8,0,1172,1,0,0.0120400,4
+Local,Ten-turn Git review,b,single,1,1,3789,48245,715,0,52749,19,0,0.1218850,53
+Hybrid,pflag: empty IP,a,single,1,1,3942,13363,821,0,18126,6,0,0.0938330,45
+Hybrid,pflag: stable map order,a,single,1,1,5561,22824,1088,0,29473,7,0,0.1328340,46
+Hybrid,Select two skills,a,single,1,1,313,7244,95,0,7652,3,0,0.0151240,9
+Hybrid,Review a patch,a,single,1,1,1511,2304,140,0,3955,3,0,0.0244140,11
+Hybrid,Mixed build log,a,single,0,1,2607,1094,33,,,2,0,,10
+Hybrid,Find the current note,a,single,1,1,1149,0,8,848,2005,1,1,0.0119219,5
+Hybrid,Go: concurrent snapshots,a,single,1,1,2983,9541,1120,0,13644,6,0,0.0953710,39
+Hybrid,Conflicting notes,a,single,1,1,1354,2362,68,736,4520,3,1,0.0193299,10
+Hybrid,Go: CSV recovery,a,single,1,1,4102,20722,1274,0,26098,9,0,0.1254420,59
+Hybrid,Kubernetes events,a,single,1,1,1899,5895,540,0,8334,5,0,0.0518850,21
+Hybrid,Large Go source,a,single,1,1,3346,18029,933,0,22308,9,0,0.0981390,44
+Hybrid,Forced cat of transport.go,a,single,1,1,2234,5393,114,0,7741,4,0,0.0334330,11
+Hybrid,CI log,a,single,1,1,1881,2372,128,0,4381,3,0,0.0275820,9
+Hybrid,Save and recall a note,a,seed,1,1,1096,0,5,0,1101,1,0,0.0112100,4
+Hybrid,Save and recall a note,a,ask,1,1,1164,0,8,0,1172,1,0,0.0120400,4
+Hybrid,Ten-turn Git review,a,single,1,1,3783,48199,705,0,52687,19,0,0.1212790,48
+Hybrid,pflag: empty IP,b,single,1,1,3362,16334,779,0,20475,6,0,0.0889040,38
+Hybrid,pflag: stable map order,b,single,1,1,5044,46076,1270,0,52390,11,0,0.1600160,65
+Hybrid,Select two skills,b,single,1,1,313,7244,95,0,7652,3,0,0.0151240,9
+Hybrid,Review a patch,b,single,1,1,1511,2304,153,0,3968,3,0,0.0250640,9
+Hybrid,Mixed build log,b,single,1,1,2607,1094,33,485,4219,2,1,0.0288329,7
+Hybrid,Find the current note,b,single,1,1,125,1024,8,848,2005,1,1,0.0027059,5
+Hybrid,Go: concurrent snapshots,b,single,1,1,1991,10596,1157,0,13744,6,0,0.0883560,37
+Hybrid,Conflicting notes,b,single,1,1,1354,2362,68,736,4520,3,1,0.0193299,9
+Hybrid,Go: CSV recovery,b,single,1,1,2943,19836,1223,0,24002,8,0,0.1104160,65
+Hybrid,Kubernetes events,b,single,1,1,855,6819,379,0,8053,5,0,0.0343190,20
+Hybrid,Large Go source,b,single,1,1,2694,13225,848,0,16767,8,0,0.0825650,42
+Hybrid,Forced cat of transport.go,b,single,1,1,1208,6413,114,0,7735,4,0,0.0241930,11
+Hybrid,CI log,b,single,1,1,1911,2372,154,0,4437,3,0,0.0291820,16
+Hybrid,Save and recall a note,b,seed,1,1,1096,0,5,0,1101,1,0,0.0112100,4
+Hybrid,Save and recall a note,b,ask,1,1,1164,0,8,0,1172,1,0,0.0120400,6
+Hybrid,Ten-turn Git review,b,single,1,1,3766,48053,693,0,52512,19,0,0.1203630,60

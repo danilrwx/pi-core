@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="326" viewBox="0 0 1080 326" role="img" aria-labelledby="title desc">
+  <title id="title">One agent, three groups of extensions</title>
+  <desc id="desc">The same agent uses local context filters, project memory and workflow tools.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.35"><stop stop-color="#0a1220"/><stop offset="1" stop-color="#102c36"/></linearGradient>
+  </defs>
+  <rect width="1080" height="326" rx="20" fill="url(#bg)"/>
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" fill="#e6f4fb">
+    <rect x="319" y="27" width="442" height="61" rx="13" fill="#164346"/>
+    <text x="540" y="67" font-size="26" fill="#5eead4" text-anchor="middle">Pi + your chat model</text>
+    <path d="M540 88v61M194 149v-30h692v30" stroke="#5d9fa9" stroke-width="3" fill="none"/>
+    <rect x="38" y="149" width="312" height="147" rx="14" fill="#080f1c"/>
+    <text x="194" y="192" font-size="25" fill="#5eead4" text-anchor="middle">Context</text>
+    <text x="194" y="234" font-size="21" fill="#e6f4fb" text-anchor="middle">File previews</text>
+    <text x="194" y="268" font-size="21" fill="#a5c5d6" text-anchor="middle">Log filters</text>
+    <rect x="384" y="149" width="312" height="147" rx="14" fill="#080f1c"/>
+    <text x="540" y="192" font-size="25" fill="#5eead4" text-anchor="middle">Project memory</text>
+    <text x="540" y="234" font-size="21" fill="#e6f4fb" text-anchor="middle">Saved preferences</text>
+    <text x="540" y="268" font-size="21" fill="#a5c5d6" text-anchor="middle">Relevant notes</text>
+    <rect x="730" y="149" width="312" height="147" rx="14" fill="#080f1c"/>
+    <text x="886" y="192" font-size="25" fill="#5eead4" text-anchor="middle">Workflow</text>
+    <text x="886" y="234" font-size="21" fill="#e6f4fb" text-anchor="middle">Background jobs</text>
+    <text x="886" y="268" font-size="21" fill="#a5c5d6" text-anchor="middle">Tasks and snapshots</text>
+  </g>
+</svg>
