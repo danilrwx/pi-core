@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { costOf, formatCost, formatMoney } from "./data.ts";
+import { coldDrop, costOf, formatCost, formatMoney } from "./data.ts";
 import { inspectPrefix, modelDigest, type Prefix } from "./prefix.ts";
 
 interface Turn {
@@ -15,6 +15,7 @@ interface Turn {
   cold: boolean;
   aborted: boolean;
   diagnostic?: string;
+  checkpoint?: string;
 }
 interface Session {
   history: Turn[];
@@ -24,9 +25,6 @@ interface Session {
   compacted?: boolean;
 }
 const MAX_TURNS = 2000;
-const COLD_MIN_PROMPT = 4_000;
-const COLD_HIT = 0.5;
-const COLD_DROP = 0.35;
 
 export function pct(value: number): string { return `${Math.round(value * 100)}%`; }
 export function formatTokens(value: number): string {
@@ -72,6 +70,8 @@ export function formatCacheReport(turns: Turn[]): string {
       pad(formatMoney(turn.cost), 8), pad(tokens(turn.output), 7)].join("  ") + (turn.cold ? "  COLD" : ""));
     if (turn.diagnostic) lines.push("      " + turn.diagnostic);
   }
+  const last = turns.slice().reverse().find(t => t.checkpoint);
+  if (last) lines.push(`After compaction · turn ${last.index} · ${last.checkpoint}`);
   lines.push("Changes are possible causes only. Provider cache expiry is unknown.");
   return lines.join("\n");
 }
@@ -118,19 +118,31 @@ export default function cacheGuard(pi: ExtensionAPI) {
     const aborted = message.stopReason === "aborted" || message.stopReason === "error";
     const previousHit = previous?.hit;
     const cold = !aborted && !previous?.aborted && previousHit !== undefined && hit !== undefined
-      && prompt !== undefined && prompt >= COLD_MIN_PROMPT && hit < COLD_HIT && previousHit - hit >= COLD_DROP;
+      && prompt !== undefined && coldDrop(previousHit, hit, prompt);
     const changes = pending?.changes ?? [];
     const model = modelDigest(message.provider, message.model);
     if (model && state.model && state.model !== model && !changes.includes("model")) changes.push("model");
-    if (state.compacted) changes.push("compaction");
+    let checkpoint: string | undefined;
+    if (state.compacted && !aborted) {
+      changes.push("compaction");
+      const before = state.previous;
+      const diff = (key: 'system' | 'tools' | 'settings' | 'model') =>
+        pending && before && before[key] === pending.current[key] ? 'same' : 'changed';
+      const sections = pending && before
+        ? `system ${diff('system')} · tools ${diff('tools')} · settings ${diff('settings')} · model ${diff('model')} · history ${pending.rewritten ? 'rewritten' : 'preserved'}`
+        : 'prefix unknown';
+      checkpoint = `${sections} · hit ${hit === undefined ? 'unknown' : pct(hit)}`;
+    }
     const diagnostic = changes.length ? "Changed: " + changes.join(", ")
       : !previous ? "Baseline" : !pending || !state.previous ? "Prefix comparison unavailable" : "No observed prefix or settings changes";
-    state.compacted = false;
-    state.previous = pending?.current;
-    state.model = model;
+    if (!aborted) {
+      state.compacted = false;
+      state.previous = pending?.current;
+      state.model = model;
+    }
     history.push({
       index: (previous?.index ?? 0) + 1, output: count(usage?.output), input, cacheRead, cacheWrite, prompt, hit,
-      cost: costOf(usage), cold, aborted, diagnostic,
+      cost: costOf(usage), cold, aborted, diagnostic, checkpoint,
     });
     if (history.length > MAX_TURNS) history.splice(0, history.length - MAX_TURNS);
     if (cold) {

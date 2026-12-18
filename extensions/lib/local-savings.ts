@@ -1,5 +1,5 @@
 // Output and usage run in separate extension loaders. Share counters only, never text or paths.
-export type Category = 'Read' | 'Repeated reads' | 'Ops logs' | 'JSON spacing' | 'Tables' | 'Ranges' | 'Go JSON' | 'Sift' | 'Bash source' | 'Bash log' | 'CodeMode' | 'Search' | 'Git status' | 'Build' | 'Tests' | 'Repeats/progress';
+export type Category = 'Read' | 'Repeated reads' | 'Bash batches' | 'Ops logs' | 'JSON spacing' | 'Tables' | 'Ranges' | 'Go JSON' | 'Sift' | 'Bash source' | 'Bash log' | 'CodeMode' | 'Search' | 'Git status' | 'Build' | 'Tests' | 'Repeats/progress';
 type Totals = { count:number; bytes:number };
 const families = ['git diff','git log','git status','kubectl get','kubectl logs','kubectl describe','glab mr','glab ci','glab api','sed','go test','rg','cat'] as const;
 type Family = typeof families[number] | 'other';

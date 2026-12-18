@@ -123,6 +123,12 @@ function economicsLines({ economics }: UsageData, width: number) {
     `SDK estimates · cache read ${formatCost(split.cacheRead)} · fresh input ${formatCost(split.input)}`,
     `  output ${formatCost(split.output)} · cache write ${formatCost(split.cacheWrite)}`,
   );
+  for (const [key, label] of [['withTools','with tool calls'],['withoutTools','without tool calls']] as const) {
+    const row = economics.generation[key];
+    if (!row.count) continue;
+    const value = (n: number, known: number) => !known ? 'unknown' : known === row.count ? n : n + ' + ?';
+    lines.push(`Output ${label} ×${row.count}: ${value(row.output,row.measured)} tokens · includes reasoning ${value(row.reasoning,row.reported)}`);
+  }
   if (compactions.count) {
     lines.push(`Subsets, not extra charges · compactions ×${compactions.count}: ${formatCost(compactions)}`);
     const input = following.missingInput ? (following.input ? `${following.input} + ?` : 'unknown') : following.input;
@@ -130,6 +136,17 @@ function economicsLines({ economics }: UsageData, width: number) {
       'No successful request after compaction yet.');
   }
   if (tools.length) lines.push('Top tool results · UTF-8 text bytes', tools.map(t => `${t.family} ${t.bytes} B`).join(' · '));
+  const { buckets, totalFresh } = economics.resume;
+  if (buckets.length) {
+    lines.push('', 'Smart Resume · shadow observations, not cache expiry',
+      'First request after pause · fresh = input + cache writes',
+      'Share of successful assistant fresh tokens · weighted cache hit');
+    const pct = (n?: number, total?: number) => n !== undefined && total ? `${Math.round(100 * n / total)}%` : 'unknown';
+    for (const { minutes, count, measured, cold, fresh, cached } of buckets) {
+      const prompt = fresh !== undefined && cached !== undefined ? fresh + cached : undefined;
+      lines.push(`${minutes} min ×${count} · cold ${measured ? `${cold}/${measured}` : 'unknown'} · hit ${pct(cached, prompt)} · fresh ${fresh ?? 'unknown'} (${pct(fresh, totalFresh)})`);
+    }
+  }
   return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
 

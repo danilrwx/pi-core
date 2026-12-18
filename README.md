@@ -140,6 +140,8 @@ Open `/usage` after a long build or a large read. The session view shows how man
 
 **Context economics** shows the SDK cost breakdown and the five largest tool families on the active branch. See how much uncached input the first requests after compaction used. Compaction and follow-up costs are already included in the totals, not additional charges.
 
+**Smart Resume** measures cache hits and fresh input after pauses of five minutes or more. It does not change your history or trigger compaction. Open `/cache` to compare instructions, tools and conversation history before and after a compaction.
+
 ![Illustrative /usage panel with synthetic counts for reads, tests and Git status.](docs/usage.svg)
 
 Use `/output status` to check how often Pi retrieved originals. Open `/usage today` for daily totals.

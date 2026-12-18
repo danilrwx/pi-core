@@ -21,16 +21,25 @@ export function inspectPrefix(payload: unknown, previous?: Prefix) {
     const items = p.messages ?? p.input ?? p.contents;
     if (!Array.isArray(items) && typeof items !== "string") return;
     const messages = Array.isArray(items) ? items : [items];
+    // Chat providers can embed instructions and tool declarations in the transcript.
+    // Compare those sections separately from the conversation that Pi replaces.
+    const instructions: unknown[] = [], tools: unknown[] = [];
     const hash = createHash("sha256");
     let rewritten = !!previous && messages.length < previous.count;
     for (const [i, message] of messages.entries()) {
+      if (message && typeof message === 'object') {
+        if ((message.role === 'system' || message.role === 'developer') && message.content !== undefined) {
+          instructions.push([message.role, message.content]);
+        }
+        if (message.tools !== undefined) tools.push(message.tools);
+      }
       hash.update(JSON.stringify(message)).update("\n");
       if (previous && i + 1 === previous.count) rewritten = hash.copy().digest("hex") !== previous.history;
     }
     const current: Prefix = {
       count: messages.length, history: hash.digest("hex"),
-      system: digest([p.system, p.instructions, p.systemInstruction]),
-      tools: digest([p.tools, p.functions]),
+      system: digest([p.system, p.instructions, p.systemInstruction, instructions]),
+      tools: digest([p.tools, p.functions, tools]),
       model: digest([p.model]),
       // Do not fingerprint arbitrary metadata, headers or per-request tracing IDs.
       settings: digest([p.temperature, p.top_p, p.top_k, p.max_tokens, p.max_output_tokens,
@@ -45,7 +54,7 @@ export function inspectPrefix(payload: unknown, previous?: Prefix) {
         if (previous[key] !== current[key]) changes.push(key);
       }
     }
-    return { current, changes };
+    return { current, changes, rewritten };
   } catch {
     // Unknown or non-JSON provider shapes must not interrupt a request or leak errors.
     return;

@@ -79,3 +79,17 @@ test('session print and TUI show only active-branch economics, even when sibling
     assert.doesNotMatch(text,/private|hidden/);
   }
 });
+
+test('output groups count each assistant once and never add reasoning to output', () => {
+  const a = assistant('toolUse',[call('a','rg x'),call('b','rg y')]);
+  a.message.usage = {...usage,reasoning:4};
+  const zero = assistant();
+  zero.message.usage = {...usage,reasoning:0};
+  const missing = assistant();
+  delete missing.message.usage;
+  const economics = contextEconomics([a,compact,assistant('error'),assistant('aborted'),zero,missing]);
+  const text = renderUsage({current:summarize([]),economics},120,theme).join('\n');
+  assert.match(text,/with tool calls ×1: 9 tokens · includes reasoning 4/);
+  assert.match(text,/without tool calls ×2: 9 \+ \? tokens · includes reasoning 0 \+ \?/);
+  assert.match(renderUsage({current:summarize([]),economics:contextEconomics([assistant()])},120,theme).join('\n'),/includes reasoning unknown/);
+});

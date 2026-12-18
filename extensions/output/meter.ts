@@ -278,37 +278,3 @@ export function bashReturns() {
   }
   return {match,clear:() => pending.clear()};
 }
-
-// A batch can include unrelated output. Factor only exact adjacent prefixes,
-// never attribute a row to a command or infer where a shell pipeline ends.
-export function searchRuns(command: string, text: string) {
-  if (!command.startsWith('rg -n ') || !/[;\n]/.test(command) || /# raw|--json|--heading/.test(command) ||
-      text.length < 2000 || Buffer.byteLength(text) > 131072 || /[\x00-\x08\x0b-\x1f]|^\[Prefix /m.test(text)) return;
-  const lines = text.split('\n'), out: string[] = [];
-  const prefixes = lines.map(line => /^([\w./@+-]+:)[1-9]\d*:/.exec(line)?.[1]);
-  if (!lines.some((line,i) => line && !prefixes[i])) return;
-  for (let i = 0; i < lines.length;) {
-    const prefix = prefixes[i];
-    let end = i+1;
-    if (prefix) while (prefixes[end] === prefix) end++;
-    const label = '[Prefix next ' + (end-i) + ' lines with ' + prefix + ']';
-    if (prefix && end-i >= 3 && prefix.length*(end-i) > label.length+1) {
-      out.push(label);
-      while (i < end) out.push(lines[i++].slice(prefix.length));
-    } else while (i < end) out.push(lines[i++]);
-  }
-  const preview = out.join('\n');
-  if (text.length - preview.length < 512) return;
-  let prefix = '', remaining = 0, index = 0;
-  for (const line of out) {
-    const header = /^\[Prefix next (\d+) lines with ([\w./@+-]+:)\]$/.exec(line);
-    if (header) {
-      if (remaining) return;
-      prefix = header[2]; remaining = Number(header[1]);
-    } else {
-      if (lines[index++] !== (remaining ? prefix + line : line)) return;
-      if (remaining) remaining--;
-    }
-  }
-  if (!remaining && index === lines.length) return preview;
-}

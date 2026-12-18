@@ -120,3 +120,21 @@ test("session boundaries, clear and turn start discard stale comparisons; compac
   h.emit("session_shutdown");
   assert.match(await h.report(), /No turns/);
 });
+
+test('post-compaction comparisons isolate embedded instructions and tools, ignoring failed attempts', async () => {
+  const h = fixture();
+  const tools = {role:'developer', type:'additional_tools', tools:[{name:'PRIVATE'}]};
+  const system = {role:'system', content:'PRIVATE-system'};
+  const req = (msg, header=system, declarations=tools) => h.request({input:[header,declarations,{role:'user',content:msg}]});
+  req('old'); h.end(warm);
+  h.emit('session_compact');
+  req('retry', {role:'system',content:'other'}); h.end(cold,{stopReason:'error'});
+  req('summary'); h.end(cold);
+  for (let i=0;i<12;i++) { req('summary'); h.end(warm); }
+  const report = await h.report();
+  assert.match(report,/After compaction · turn 3 · system same · tools same · settings same · model same · history rewritten · hit 0%/);
+  assert.doesNotMatch(report,/PRIVATE/);
+  h.emit('session_compact');
+  req('summary 2',{role:'system',content:'changed'}, {...tools,tools:[]}); h.end(undefined);
+  assert.match(await h.report(),/system changed · tools changed .*hit unknown/);
+});

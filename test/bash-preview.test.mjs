@@ -232,6 +232,10 @@ test('CodeMode and direct Bash share local previews; exact SDK JSON keeps all me
     ['cargo build',rows(i=>'   Compiling private-'+i+' v1.2.3')+'warning: retain this'],
     ['run',rows(()=>'a repeated message')+rows(i=>'Progress: '+i+'%')],
     ['cat sample.go',code(900)],
+    ['cat pods.json',JSON.stringify(Array.from({length:100},(_,id)=>({id,namespace:'production',ready:id!==58})))],
+    ['glab api projects/1/jobs',JSON.stringify(Array.from({length:100},(_,id)=>({id,status:'success'})),null,2)],
+    ['glab ci trace 42',rows(()=>'INFO check queue\nINFO no changes')+'ERROR exit code 9'],
+    ['cd repo && rg -n RoundTrip .; git status',rows(i=>'src/transport.go:'+(i+1)+':RoundTrip()')+' M src/main.go'],
   ]) {
     const event = child(command,raw);
     const direct = await send(event);
@@ -239,6 +243,10 @@ test('CodeMode and direct Bash share local previews; exact SDK JSON keeps all me
     const plain = await run(event,raw);
     const json = await run(event,JSON.stringify(event.structuredContent));
     const data = JSON.parse(json.content[1].text);
+    assert.deepEqual(plain.content[0],outer(raw).content[0]);
+    assert.equal(json.structuredContent,undefined);
+    assert.ok(json.content[1].text.length < JSON.stringify(event.structuredContent).length);
+    assert.equal(await run(child(command+' # raw',raw),raw),undefined);
     assert.deepEqual({...data,output:raw},event.structuredContent);
     assert.equal(strip(data.output),strip(direct.content[0].text));
     assert.equal(strip(plain.content[1].text),strip(data.output));

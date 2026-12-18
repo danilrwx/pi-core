@@ -152,3 +152,31 @@ test('mixed search batches preserve unrelated text, order, original metadata and
   for (const source of [raw+'[Prefix next 3 lines with a:]','\x1b[0m'+raw,rows.join('\n')]) assert.equal(await run(cmd,source),undefined);
   assert.equal(await run(cmd+' # raw',raw),undefined);
 });
+
+test('mixed Bash tables retain adjacent diagnostics, metadata, originals and mode gates',async t=>{
+  const {run,original,mode,dir} = await setup(t);
+  const command = 'cd src && kubectl get pods; glab mr list';
+  const raw = ['before','NAME'.padEnd(24)+'STATUS'.padEnd(22)+'AGE',...Array.from({length:50},(_,i)=>
+    ('pod-'+i).padEnd(24)+(i===24?'CrashLoopBackOff':'Running').padEnd(22)+'12h'),'ERROR after'].join('\n');
+  await mode('shadow');
+  assert.equal(await run(command,raw),undefined);
+  await mode('local');
+  for (const patch of [{parentToolCallId:'outer'},{structuredContent:{output:raw,truncated:true,exit_code:0}}]) assert.equal(await run(command,raw,patch),undefined);
+  assert.equal(await run(command+' # raw',raw),undefined);
+  const result = await run(command,raw);
+  const text = result.content[0].text;
+  assert.match(text,/^before\n\[Columns: NAME.*pod-24\tCrashLoopBackOff.*ERROR after/s);
+  assert.equal(result.structuredContent.output,raw);
+  assert.equal(original(text).text,raw);
+  assert.equal(localSavings(dir)[0].category,'Bash batches');
+});
+
+test('numbered search after navigation: verify the literal prefix without parsing the pipeline',async t=>{
+  const {run,original} = await setup(t);
+  const raw = 'repo ready\n'+Array.from({length:80},(_,i)=>'internal/controllers/long/example.go:'+(i+1)+':value').join('\n')+'\nmodified: foo';
+  const cmd = 'cd repo && rg -n value . | head -80; git status';
+  const text = (await run(cmd,raw)).content[0].text;
+  assert.match(text,/^repo ready\n\[Prefix next 80 lines.*80:value\nmodified: foo/s);
+  assert.equal(original(text).text,raw);
+  for (const other of [cmd+' # raw','cd repo && cat sample','cd repo; rg --json -n value','cd repo; echo rg -n value','cd repo && grep -n $(pwd)']) assert.equal(await run(other,raw),undefined);
+});

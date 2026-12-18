@@ -316,9 +316,66 @@ function charge(sum: ReturnType<typeof amount>, value?: number) {
   else sum.unknownCosts++;
 }
 
+const tokens = (n: number | undefined) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+function sumTokens(a?: number, b?: number) {
+  return a === undefined || b === undefined ? undefined : tokens(a + b);
+}
+
+export function coldDrop(previous: number, current: number, prompt: number) {
+  return prompt >= 4000 && current < .5 && previous - current >= .35;
+}
+
+// A pause ends at the first user message, not when the model finishes responding.
+export function resumeShadow(branch: readonly SessionEntry[]) {
+  const buckets = ['5–15', '15–60', '>60'].map(minutes => ({ minutes, count: 0, cold: 0, measured: 0, fresh: 0 as number | undefined, cached: 0 as number | undefined }));
+  let previous: { at: number; provider: string; model: string; hit?: number } | undefined;
+  let pause: number | undefined, totalFresh: number | undefined = 0;
+  for (const entry of branch) {
+    if (entry.type === 'compaction' || entry.type === 'branch_summary' || entry.type === 'model_change') {
+      previous = pause = undefined;
+    }
+    if (entry.type !== 'message') continue;
+    const msg = entry.message;
+    if (msg.role === 'user' && previous && pause === undefined) {
+      const at = Number.isFinite(msg.timestamp) ? msg.timestamp : Date.parse(entry.timestamp);
+      pause = (at - previous.at) / 60000;
+    }
+    if (msg.role !== 'assistant') continue;
+    if (!['stop', 'length', 'toolUse'].includes(msg.stopReason)) {
+      previous = pause = undefined;
+      continue;
+    }
+    const { provider, model, usage } = msg;
+    const fresh = sumTokens(tokens(usage?.input), tokens(usage?.cacheWrite));
+    const read = tokens(usage?.cacheRead), prompt = sumTokens(fresh, read);
+    const hit = prompt && read !== undefined ? read / prompt : undefined;
+    totalFresh = sumTokens(totalFresh, fresh);
+    if (previous && provider && model && previous.provider === provider && previous.model === model &&
+        pause !== undefined && Number.isFinite(pause) && pause >= 5) {
+      const row = buckets[pause < 15 ? 0 : pause <= 60 ? 1 : 2];
+      row.count++;
+      row.fresh = sumTokens(row.fresh, fresh);
+      row.cached = sumTokens(row.cached, read);
+      if (previous.hit !== undefined && hit !== undefined && prompt !== undefined) {
+        row.measured++;
+        // Same cold observation as /cache, not evidence that a pause caused a miss.
+        if (coldDrop(previous.hit, hit, prompt)) row.cold++;
+      }
+    }
+    // Assistant timestamp is request start; prefer the journal's completion timestamp.
+    const recorded = Date.parse(entry.timestamp);
+    const at = Number.isFinite(recorded) ? recorded : sumTokens(tokens(msg.timestamp), tokens(msg.durationMs)) ?? NaN;
+    previous = { at, provider, model, hit };
+    pause = undefined;
+  }
+  return { buckets: buckets.filter(row => row.count), totalFresh };
+}
+
 // Active branch only. Never persist commands, call IDs or text in the usage cache.
 export function contextEconomics(branch: readonly SessionEntry[]) {
   const split = { input: amount(), cacheRead: amount(), output: amount(), cacheWrite: amount() };
+  const group = () => ({ count: 0, output: 0, measured: 0, reasoning: 0, reported: 0 });
+  const generation = { withTools: group(), withoutTools: group() };
   const compactions = { count: 0, ...amount() };
   const following = { count: 0, ...amount(), input: 0, missingInput: 0 };
   const pending = new Map<string, string>();
@@ -336,6 +393,19 @@ export function contextEconomics(branch: readonly SessionEntry[]) {
         }
       }
       continue;
+    }
+    if (msg?.role === 'assistant' && Array.isArray(msg.content) && ['stop','length','toolUse'].includes(msg.stopReason)) {
+      const row = msg.content.some(part => part.type === 'toolCall') ? generation.withTools : generation.withoutTools;
+      row.count++;
+      const output = tokens(msg.usage?.output), reasoning = tokens(msg.usage?.reasoning);
+      if (output !== undefined) {
+        row.measured++;
+        row.output += output;
+        if (reasoning !== undefined && reasoning <= output) {
+          row.reported++;
+          row.reasoning += reasoning;
+        }
+      }
     }
     if (msg?.role === 'assistant' && Array.isArray(msg.content)) for (const call of msg.content) {
       if (call.type !== 'toolCall' || call.name !== 'bash' || !call.id || call.id.length > 512) continue;
@@ -368,7 +438,7 @@ export function contextEconomics(branch: readonly SessionEntry[]) {
   }
   const tools = Array.from(bytes, ([family, bytes]) => ({ family, bytes }))
     .sort((a, b) => b.bytes - a.bytes || a.family.localeCompare(b.family)).slice(0, 5);
-  return { records, split, compactions, following, tools };
+  return { records, split, generation, compactions, following, tools, resume: resumeShadow(branch) };
 }
 
 export async function collectUsage(ctx: ExtensionContext): Promise<UsageData> {
