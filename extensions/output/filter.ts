@@ -9,6 +9,7 @@ import { table, ranges } from './structured.ts';
 import { siftPath, siftPreview } from './sift.ts';
 import { logPreview, sourceDump, sourcePreview } from './bash-preview.ts';
 import { readPreview } from './read-preview.ts';
+import { enableOutputTools, offerRelease } from './release.ts';
 import { originalStore } from './originals.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { classify } from '../lib/classifier.ts';
@@ -111,6 +112,7 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
     if (typeof command !== 'string' || /\s# raw\s*$/.test(command)) return;
     const missed = () => {
       if (!script && row) recordUnfiltered(row.session,command,Buffer.byteLength(before));
+      if (!script && !event.isError && !event.details && config.mode !== 'shadow') return offerRelease(pi, ctx, part.text);
     };
     // Never pass unsupported event streams or structured documents through generic line filters.
     const stream = command.startsWith('go test ') && command.split(' ').includes('-json');
@@ -185,15 +187,7 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
       } else if (compact) {
         const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash', !!event.isError);
         // Keep recovery model-only. The SDK excludes tools outside an explicit allowlist.
-        const active = pi.getActiveTools?.();
-        const defaults = pi.getSettings?.().defaultTools;
-        // Only extend the stock set or modifier-only profiles that did not opt out.
-        const allowLazy = defaults === undefined || (Array.isArray(defaults) && defaults.length > 0 &&
-          defaults.every(name => typeof name === 'string' && /^[+-]/.test(name) && name !== '-output_read'));
-        if (allowLazy && active?.includes("bash") && !active.includes("output_read") &&
-            pi.getAllTools?.().some(t => t.name === "output_read" && t.exposure === "model-only")) {
-          pi.setActiveTools([...active, "output_read"]);
-        }
+        enableOutputTools(pi, ['output_read']);
         const reader = pi.getActiveTools?.().includes('output_read') ? ' or output_read by ID' : '';
         const previewText = `${compact.output}\n[Original: /output show ${id}${reader} (last 12, 30 min)]`;
         const output = render(previewText);

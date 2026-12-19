@@ -185,6 +185,18 @@ Only complete, successful, direct Bash results without a native filter candidate
 
 The local executable receives the full text through stdin with an empty environment. Use only a binary you trust: it runs with your OS permissions. Pi checks that `sift restore` reproduces the original bytes. It requires a smaller byte count including the recovery notice and savings of at least 256 tokens and 20% by Sift's `o200k_base` count before the notice. This is not a provider billing measurement. Both subprocesses have individual 1.5-second timeouts. On failure Pi keeps the original. A reversible encoding can still be harder to read. Use `/output show <id>` or `output_read` for the original.
 
+### Release processed Bash results
+
+Automatic activation is on by default and adds no tools at startup. When an eligible Bash result arrives, Pi Core checks Pi's current context estimate. At **20% or more** of the model's context window (54,400 tokens for a 272,000-token window), it enables `output_read` and `output_release` together if the profile permits them. Unknown usage does not trigger activation. Earlier results are not tagged retroactively. Once active, the tools stay available even if usage drops below 20%.
+
+Set `PI_OUTPUT_RELEASE=0` to disable automatic activation. Ordinary previews can still enable `output_read`. Explicit allowlists and exclusions still apply. To bypass the threshold, start with `pi --tools bash,tool_search,output_read,output_release`.
+
+`output_release` requires `bash`, `output_read` and local filtering. The model can release a result **after** it has seen the full text. This differs from a preview, which saves tokens before the first request. Successful, complete, unfiltered Bash results of at least 16,384 UTF-16 code units get an ID. Nested calls, errors, truncated output and commands ending in ` # raw` do not qualify.
+
+The model passes one to twelve IDs to `output_release`. At the end of a successful turn, Pi appends a `context_edit` for each selected result. The call stays paired with its result. The model sees a recovery pointer and the last 256 Unicode code points. The tool cannot replace user messages, instructions or assistant replies.
+
+`output_read` can page or search the saved text without rerunning the command. The source is the session journal, not the 12-item preview cache. Recovery requires the exact release marker on the current branch; it stops when compaction or another edit removes that marker. Releasing output does **not** erase it from disk. Editing an older result can invalidate cached input after that point. Each release may also require another model request.
+
 ## Environment
 
 Most extensions need no configuration.

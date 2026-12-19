@@ -58,27 +58,34 @@ The native `read` tool can open images for a vision-capable model. To keep your 
 
 ## Benchmarks
 
-**336 sessions · 14 model/provider combinations · 6 tool profiles · 4 tasks**
+**Vanilla Pi vs. pi-core · GPT-6.3 Astra (low) · 30 sessions**
 
-In a controlled comparison, pi-core with **Bash only** used **41.0% fewer total tokens** than Vanilla Pi. It used fewer tokens in **53 of 56** paired runs. Both passed **53 of 56** checks, with different failures.
+Both passed **15/15 sessions**. Across five scenarios, pi-core used **49.6% fewer total tokens** and **23.5% fewer tokens excluding cache reads**. These are aggregate token counts, not subscription savings.
 
-[![Total tokens across 56 runs per profile. Vanilla Pi: 2,576,273. Bash only: 1,519,257. Excluding cache reads: 918,323 vs. 592,434.](docs/tool-profiles.svg)](docs/tool-profiles.md)
+| Profile | Total tokens | Excluding cache reads | Requests | Peak input | Compactions |
+|---|---:|---:|---:|---:|---:|
+| Vanilla Pi | 30,780,293 | 1,578,022 | 669 | 249,565 | 3 |
+| pi-core | 15,522,647 | 1,207,849 | 622 | 77,671 | 0 |
 
-| Profile | Total tokens | Excluding cache reads | Requests | Passed |
+Each row below sums three runs per profile. Negative changes mean fewer tokens with pi-core.
+
+| Scenario | Vanilla total | pi-core total | Change | Change excluding cache reads |
 |---|---:|---:|---:|---:|
-| Vanilla Pi · four native tools | 2,576,273 | 918,323 | 323 | 53/56 |
-| **A · Bash only** | **1,519,257** | **592,434** | **277** | **53/56** |
-| B · Bash + Edit | 1,715,639 | 626,509 | 293 | 53/56 |
-| C · Bash + Edit + Write | 1,933,287 | 693,786 | 313 | 54/56 |
-| D · four native tools | 1,659,809 | 656,695 | 308 | 54/56 |
-| E · native tools + CodeMode + Tool Search | 2,135,639 | 721,556 | 313 | 54/56 |
+| Development without logs | 1,044,200 | 715,064 | −31.5% | **+14.5%** |
+| Git audit of 90 files | 4,468,769 | 556,774 | −87.5% | −80.5% |
+| Development with logs | 4,859,491 | 805,754 | −83.4% | −56.7% |
+| Long session with 21 large outputs | 19,741,776 | 12,795,754 | −35.2% | −16.9% |
+| Recall after deleting source files | 666,057 | 649,301 | −2.5% | −0.6% |
 
-**What changed besides the tools?** Vanilla and D both used `read`, `bash`, `edit` and `write`. With pi-core enabled, D used **35.6% fewer total tokens**. Across all profiles, B had the lowest estimated API cost, about 0.5% below A. That gap is too small to pick a winner from a single run per case.
+Only the long sessions triggered [automatic release](#release-large-bash-results). In each run, pi-core kept the first four large outputs and released the next 17. Vanilla Pi compacted once per run. The separate recall task stayed below the threshold, so it tested recall from intact context, not recovery of released output.
 
-> [!NOTE]
-> **Bash only is a benchmark profile, not the exact interactive default.** The tests used explicit tool lists, no live MCP servers and no skills. The interactive default also enables Tool Search. Excluding cache reads, A saved **35.5%** overall, but only **6.1%** on GPT-6.3 Astra. These are token counts, not subscription savings.
+**Setup:** Pi 1.10.0 in print mode, fresh synthetic projects, identical prompts per scenario, no skills, live MCP servers or cache warming. Vanilla started with `read`, `bash`, `edit` and `write`. The harness selected pi-core's interactive starting tools (`bash` and `tool_search`) and left automatic release at its default 20% threshold. Checks covered expected answers and, for coding tasks, independent tests. Totals include input and output across all requests, including compaction. This compares the whole package, not the effect of release alone.
 
-[Per-model results and methodology](docs/tool-profiles.md) · [All 336 runs (CSV)](docs/tool-profiles.csv) · [Earlier benchmark](docs/benchmarks.md)
+[All 30 runs (CSV)](docs/vanilla-vs-core.csv) · [Earlier tool comparison: 336 sessions across 14 model/provider combinations](docs/tool-profiles.md) · [Benchmark archive](docs/benchmarks.md)
+
+## Release large Bash results
+
+Once Pi reports at least **20% context usage**, a complete, unfiltered Bash result of at least **16,384 UTF-16 code units** can activate `output_release` and `output_read`. The model decides whether to replace processed output with a short pointer and tail. The original stays in the session journal. Set `PI_OUTPUT_RELEASE=0` to disable [automatic activation](docs/reference.md#release-processed-bash-results).
 
 ## Recover shortened output
 

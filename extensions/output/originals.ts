@@ -1,3 +1,4 @@
+import { releasedOutput } from './release.ts';
 import { randomUUID } from 'node:crypto';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type, type Static } from 'typebox';
@@ -75,6 +76,10 @@ export function installOriginals(pi:ExtensionAPI, store:ReturnType<typeof origin
     async execute(_call,params,signal,_update,ctx) {
       signal?.throwIfAborted();
       const item = store.get(params.id,ctx.sessionManager.getSessionId());
+      if (!item && pi.getActiveTools().includes('bash')) {
+        const text = releasedOutput(ctx.sessionManager.buildSessionProjection().entries ?? [], params.id);
+        if (text !== undefined) return {content:[{type:'text',text:page(text,params)}],details:{}};
+      }
       if (!item?.call || !pi.getActiveTools().includes('bash') || !pi.getActiveTools().includes(item.tool) ||
           !ctx.sessionManager.buildSessionProjection().messages.some(m =>
         m.role === 'toolResult' && m.toolName === item.tool && m.toolCallId === item.call && !!m.isError === item.failed &&
