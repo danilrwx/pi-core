@@ -13,6 +13,7 @@ for (const mode of ['tui','rpc','print','json']) test(`solo: ${mode} keeps the h
   solo({
     on(name:string, fn:Function) { hooks.set(name,fn); },
     getActiveTools: () => active,
+    getSettings: () => ({}),
     setActiveTools: (names:string[]) => { active = names; },
   } as unknown as ExtensionAPI);
   const ctx = {mode};
@@ -30,6 +31,29 @@ for (const mode of ['tui','rpc','print','json']) test(`solo: ${mode} keeps the h
   }
 });
 
+
+test('solo: stock TUI uses Bash and discovery without resetting loaded MCP tools', () => {
+  const stock = ['read','bash','edit','write'];
+  const run = (active:string[], settings:object = {}, search = true) => {
+    const hooks = new Map<string,Function>();
+    solo({
+      on(name:string, fn:Function) { hooks.set(name,fn); },
+      getSettings: () => settings,
+      getActiveTools: () => active,
+      getAllTools: () => search ? [{name:'tool_search'}] : [],
+      setActiveTools: (names:string[]) => { active = names; },
+    } as unknown as ExtensionAPI);
+    hooks.get('session_start')!({},{mode:'tui'});
+    return active;
+  };
+  assert.deepEqual(run(stock), ['bash','tool_search']);
+  assert.deepEqual(run([...stock,'codemode','tool_search','mcp__test__ping','other']), ['bash','tool_search','mcp__test__ping','other']);
+  assert.deepEqual(run(stock, {}, false), ['bash']);
+  assert.deepEqual(run(stock, {defaultTools:stock}),stock);
+  assert.deepEqual(run([...stock,'codemode'], {codemode:{mode:'only'}}),[...stock,'codemode']);
+  assert.deepEqual(run(['read']),['read']);
+  assert.deepEqual(run([]),[]);
+});
 
 test('compact only known strict Pi definitions without modifying schemas or history', () => {
   const tool = {name:'read',type:'function',strict:true,description:'Read the contents of a file. More.',
@@ -55,7 +79,7 @@ test('compact prefix retains tool and extension rules and respects custom or hid
     toolGuidelines:{read:['Use read to examine files instead of cat or sed.', 'Keep read rule'], extra:['Keep extra rule']},
     promptGuidelines:['Keep global rule'], sections:{memory:'remember'}, appendSystemPrompt:'project rules'};
   const run = (systemPromptOptions:object) => hooks.get('before_agent_start')!({systemPromptOptions},{mode:'print'});
-  for (const override of [{customPrompt:'mine'}, {forceSystemPrompt:'exact'}, {hiddenTools:['read']}, {selectedTools:['bash']}]) {
+  for (const override of [{customPrompt:'mine'}, {forceSystemPrompt:'exact'}, {hiddenTools:['read']}, {selectedTools:['read']}]) {
     const o = structuredClone({...options,...override});
     run(o);
     assert.deepEqual(o,{...options,...override});
@@ -75,6 +99,29 @@ test('compact prefix retains tool and extension rules and respects custom or hid
   assert.doesNotMatch(o.customPrompt!, /instead of cat/);
   const {customPrompt,...rest} = o;
   assert.deepEqual(rest, options);
+});
+
+test('compact Bash profiles keep only selected guidelines and preserve overrides', () => {
+  const hooks = new Map<string,Function>();
+  solo({on(name:string,fn:Function){hooks.set(name,fn);}} as unknown as ExtensionAPI);
+  for (const selectedTools of [['bash'], ['bash','edit'], ['bash','edit','write']]) {
+    const options = {selectedTools, toolGuidelines:{read:['prefer read'], edit:['Use edit'], write:['Use write']},
+      promptGuidelines:['global'], sections:{skills:'custom'}, appendSystemPrompt:'project'};
+    for (const override of [{customPrompt:'mine'}, {forceSystemPrompt:'fixed'}, {hiddenTools:['bash']}]) {
+      const o = structuredClone({...options,...override});
+      hooks.get('before_agent_start')!({systemPromptOptions:o},{mode:'print'});
+      assert.deepEqual(o,{...options,...override});
+    }
+    const o = structuredClone(options) as typeof options & {customPrompt?:string};
+    hooks.get('before_agent_start')!({systemPromptOptions:o},{mode:'print'});
+    const {customPrompt,...rest} = o;
+    assert.deepEqual(rest,options);
+    assert.match(customPrompt!,/use bash to inspect files/);
+    assert.doesNotMatch(customPrompt!,/prefer read/);
+    for (const name of ['edit','write']) assert.equal(customPrompt!.includes('Use '+name),selectedTools.includes(name));
+    assert.equal(customPrompt!.includes('Use bash to create'),!selectedTools.includes('write'));
+    assert.match(customPrompt!,/global$/);
+  }
 });
 
 test('shorten optional Pi descriptions only, preserving grammar and discovery parameters', () => {
@@ -122,7 +169,10 @@ test('catalog preserves every visible field and order without changing skill dis
   assert.equal(run().skills,sections.skills);
   assert.equal(run({sections:{skills:'custom'}}).skills,'custom');
   for (const override of [{skills:[]},{skills:[manual]},{customPrompt:'other'},{forceSystemPrompt:'fixed'},
-    {selectedTools:['bash']},{hiddenTools:['read']}]) assert.equal(run(override).skills,undefined);
+    {selectedTools:['read']},{hiddenTools:['read']}]) assert.equal(run(override).skills,undefined);
+  const bash = run({selectedTools:['bash']}).skills;
+  assert.match(bash,/use bash with cat -- and a shell-quoted absolute path/);
+  assert.deepEqual(bash.split('\n').slice(1),sections.skills.split('\n').slice(1));
 });
 
 test('Only shortens stock declarations in our developer prompt, never history or custom prompts', () => {

@@ -356,6 +356,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "background_job",
+    exposure: "deferred",
     executionMode: "sequential",
     label: "Background Job",
     description:

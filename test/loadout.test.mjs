@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,12 +8,24 @@ import { ai, sdk } from './host.mjs';
 
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const paths = manifest.pi.extensions.map(p => fileURLToPath(new URL('../' + p, import.meta.url)));
-const expected = ['bash', 'edit', 'question', 'read', 'todo_write', 'write'];
-if (process.platform !== 'win32') expected.push('background_job');
+const expected = ['bash', 'edit', 'read', 'write'];
+const unix = process.platform !== 'win32';
 
-for (const [label, options, defaultTools, restricted] of [
-  ['seven initial Unix tools and lazy recovery', {}, undefined, false],
-  ['allowlist excludes recovery', {tools:['bash']}, undefined, true],
+for (const [label, options, defaultTools, restricted, initial = expected, search, mode = 'print'] of [
+  ['interactive Bash and discovery', {}, undefined, false, ['bash','tool_search'], unix ? 'background_job' : undefined, 'tui'],
+  ['interactive explicit defaults', {}, [...expected], true, expected, undefined, 'tui'],
+  ['four initial tools and lazy recovery', {}, undefined, false],
+  ['CodeMode without background jobs', {}, ['+codemode'], false, [...expected, 'codemode']],
+  ...(unix ? [
+    ['settings enable background jobs', {}, ['+background_job'], false, [...expected, 'background_job']],
+    ['CLI enables background jobs', {tools:['+background_job']}, undefined, false, [...expected, 'background_job']],
+    ['search loads background jobs', {}, ['+codemode', '+tool_search'], false, [...expected, 'codemode', 'tool_search'], 'background_job'],
+    ['search respects CLI exclusions', {excludeTools:['background_job']}, ['+tool_search'], false, [...expected, 'tool_search'], 'background_job'],
+    ['CLI exclusion wins over settings', {excludeTools:['background_job']}, ['+background_job'], false],
+    ['explicit job allowlist', {tools:['bash','background_job']}, undefined, true, ['bash','background_job']],
+  ] : []),
+  ['remove edit and write', {}, ['-edit', '-write'], false, ['bash','read']],
+  ['allowlist excludes recovery', {tools:['bash']}, undefined, true, ['bash']],
   ['explicit exclusion blocks recovery', {excludeTools:['output_read']}, undefined, true],
   ['profile opts out of recovery', {}, ['-output_read'], true],
   ['unrelated modifiers permit recovery', {}, ['-grep'], false],
@@ -22,13 +34,12 @@ for (const [label, options, defaultTools, restricted] of [
   const env = process.env;
   process.env = {...env, PI_CODING_AGENT_DIR:cwd, PI_MEMORY_DIR:join(cwd, 'notes'), CLAUDE_CONFIG_DIR:join(cwd, 'claude'), PI_NOTIFY:'0'};
   t.after(async () => { process.env = env; await rm(cwd, {recursive:true, force:true}); });
-  if (defaultTools || restricted) await writeFile(join(cwd, 'classifier.json'), JSON.stringify({order:['demo'],features:{output:'on', memory:'off', skills:'off'}}));
   const modelRuntime = await sdk.ModelRuntime.create({credentials:new ai.InMemoryCredentialStore(), modelsPath:null, modelsStorePath:join(cwd,'catalog'), refreshOnCreate:false});
   const faux = ai.createFauxCore({});
   modelRuntime.registerProvider(faux.provider, {api:faux.api, apiKey:'fixture', baseUrl:'https://example.invalid', models:faux.models, streamSimple:faux.streamSimple});
   const settingsManager = sdk.SettingsManager.inMemory({defaultTools, cacheWarming:'off',retry:{enabled:false}});
   const resourceLoader = new sdk.DefaultResourceLoader({cwd, agentDir:cwd, settingsManager, noExtensions:true,
-    noSkills:true, noThemes:true, noContextFiles:true, noPromptTemplates:true, additionalExtensionPaths:paths});
+    noSkills:true, noThemes:true, noContextFiles:true, noPromptTemplates:true, additionalExtensionPaths:paths, extensionFactories:[sdk.createCodemodeExtension(), sdk.createToolSearchExtension()]});
   await resourceLoader.reload();
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
   const exa = resourceLoader.getExtensions().runtime.mcpServers.get('exa');
@@ -37,13 +48,35 @@ for (const [label, options, defaultTools, restricted] of [
   const {session} = await sdk.createAgentSession({cwd, agentDir:cwd, settingsManager, resourceLoader, modelRuntime,
     model:faux.getModel(), sessionManager:sdk.SessionManager.inMemory(cwd), ...options});
   t.after(() => session.dispose());
-  await session.bindExtensions({mode:'print'});
-  assert.deepEqual(session.getActiveToolNames().sort(), options.tools ?? [...expected].sort());
-  if (process.platform === 'win32') return;
+  await session.bindExtensions({mode});
+  assert.deepEqual(session.getActiveToolNames().sort(), [...initial].sort());
+  const registered = session.getAllTools().map(tool => tool.name);
+  for (const name of ['question', 'todo_write']) assert.ok(!registered.includes(name));
+  for (const name of ['todos', 'tasks', 'checkpoints', 'rewind', 'jev', 'guards']) assert.ok(!session.extensionRunner.getCommand(name));
+  if (unix) assert.ok(session.extensionRunner.getCommand('jobs'));
+  if (!defaultTools && !options.tools && !options.excludeTools) {
+    assert.equal(registered.includes('background_job'), unix);
+    await session.reload();
+    assert.deepEqual(session.getActiveToolNames().sort(), [...initial].sort());
+  }
+  if (search) {
+    faux.setResponses([
+      ai.fauxAssistantMessage(ai.fauxToolCall('tool_search', {query:search, limit:1})),
+      ai.fauxAssistantMessage('Done'),
+    ]);
+    await session.prompt('Find the optional tool.');
+    const loaded = options.excludeTools?.includes(search) ? [] : [search];
+    const active = [...initial, ...loaded].sort();
+    assert.deepEqual(session.getActiveToolNames().sort(), active);
+    const result = session.agent.state.messages.find(m => m.role === 'toolResult');
+    assert.deepEqual(result.details.loaded, loaded);
+    await session.reload();
+    assert.deepEqual(session.getActiveToolNames().sort(), active);
+    return;
+  }
+  if (!unix) return;
   const registry = session.extensionRunner.createContext().modelRegistry;
-  t.mock.method(registry, 'getModelsOfType', () => [{provider:'demo',id:'jev-test'}]);
-  t.mock.method(registry, 'getProviderAuthStatus', () => ({configured:true}));
-  const classify = t.mock.method(registry, 'classify', async () => { throw Error('Unexpected Jev request'); });
+  const classify = t.mock.method(registry, 'classify', async () => { throw Error('Unexpected classification request'); });
   faux.setResponses([
     ai.fauxAssistantMessage(ai.fauxToolCall('bash', {command:"printf 'repeated build line\\n%.0s' {1..100}"})),
     () => {

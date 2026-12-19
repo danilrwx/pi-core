@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="384" viewBox="0 0 1080 384" role="img" aria-labelledby="title desc">
+  <title id="title">Token use by tool profile, including cache reads</title>
+  <desc id="desc">Each profile ran 56 tasks. Bash only used 1,519,257 total tokens, 41 percent below Vanilla Pi at 2,576,273. Excluding cache reads the difference was 35.5 percent.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".35"><stop stop-color="#0a1220"/><stop offset="1" stop-color="#102c36"/></linearGradient>
+  </defs>
+  <rect width="1080" height="384" rx="20" fill="url(#bg)"/>
+  <g font-family="DejaVu Sans, sans-serif" fill="#e6f4fb">
+    <text x="38" y="50" font-size="28" font-weight="bold">Tokens per profile</text>
+    <g font-size="18" fill="#bcd6e2">
+      <rect x="497" y="35" width="16" height="16" rx="3" fill="#5eead4"/>
+      <text x="524" y="49">Input + output, excluding cache reads</text>
+      <rect x="887" y="35" width="16" height="16" rx="3" fill="#5584a3"/>
+      <text x="914" y="49">Cache reads</text>
+    </g>
+    <g fill="#a5c5d6" font-size="15" letter-spacing="1.5">
+      <text x="38" y="95">56 RUNS EACH</text><text x="900" y="95" text-anchor="end">TOTAL</text><text x="1042" y="95" text-anchor="end">VS VANILLA</text>
+    </g>
+    <rect x="20" y="152" width="1040" height="40" rx="8" fill="#154245"/>
+    <g font-size="20">
+      <text x="38" y="136">Vanilla Pi</text><text x="38" y="179" fill="#5eead4" font-weight="bold">A · Bash only</text>
+      <text x="38" y="222">B · + Edit</text><text x="38" y="265">C · + Write</text>
+      <text x="38" y="308">D · + Read</text><text x="38" y="351">E · All six</text>
+    </g>
+    <g transform="translate(214 119)" fill="#5584a3">
+      <rect width="544" height="20" rx="4"/><rect y="43" width="321" height="20" rx="4"/>
+      <rect y="86" width="362" height="20" rx="4"/><rect y="129" width="408" height="20" rx="4"/>
+      <rect y="172" width="350" height="20" rx="4"/><rect y="215" width="451" height="20" rx="4"/>
+      <g fill="#5eead4">
+        <rect width="194" height="20" rx="3"/><rect y="43" width="125" height="20" rx="3"/>
+        <rect y="86" width="132" height="20" rx="3"/><rect y="129" width="146" height="20" rx="3"/>
+        <rect y="172" width="139" height="20" rx="3"/><rect y="215" width="152" height="20" rx="3"/>
+      </g>
+    </g>
+    <g text-anchor="end" font-family="DejaVu Sans Mono, monospace" font-size="20">
+      <text x="900" y="136">2,576,273</text><text x="900" y="179" fill="#5eead4">1,519,257</text>
+      <text x="900" y="222">1,715,639</text><text x="900" y="265">1,933,287</text>
+      <text x="900" y="308">1,659,809</text><text x="900" y="351">2,135,639</text>
+      <g fill="#a5c5d6">
+        <text x="1042" y="136">—</text><text x="1042" y="179" fill="#5eead4">−41.0%</text>
+        <text x="1042" y="222">−33.4%</text><text x="1042" y="265">−25.0%</text>
+        <text x="1042" y="308">−35.6%</text><text x="1042" y="351">−17.1%</text>
+      </g>
+    </g>
+  </g>
+</svg>

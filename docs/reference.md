@@ -10,8 +10,6 @@
 |---|---|
 | [`background-jobs`](../extensions/background-jobs) | `background_job`. Slow builds and tests move off the current turn; completion arrives as a message, without polling. Unix process groups, private 8 MiB logs, 30-day retention. |
 | [`btw`](../extensions/btw) | `/btw <question>` sends the latest main-session request plus a side question. No tools, no history mutation, 90-second deadline, separate cost status. |
-| [`todo`](../extensions/todo) | `todo_write` maintains a persistent checklist above the editor. The agent is prompted to use it on request or for three or more distinct milestones. Investigating, fixing and testing one bug counts as one milestone. Press `Alt+T` to collapse it. `Ctrl+Shift+Y` or `/todos` opens the details. |
-| [`question`](../extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. |
 | [`exa`](../extensions/exa) | Registers Exa web search with the built-in MCP client. Pi connects at startup and exposes the tool through `tool_search`. Inspect it with `/mcp`. An `exa` entry in `mcp.json` takes precedence. |
 | [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, Jev, cache and context (keys 1–8). `/context` and `/cache` open their tabs directly. `/cache warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](../extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
@@ -22,17 +20,11 @@
 | Extension | What it does |
 |---|---|
 | [`output`](../extensions/output) | Adds the beginning of long Bash output to the tail. Large source dumps can show a shorter preview with a path to the full result. Labels aborted/timed-out bash and codemode output as partial, preserving the streamed text and exit code 130/124. |
-| [`classifier`](../extensions/classifier) | Select Jev providers, preview decisions and compare models. |
 | [`memory`](../extensions/memory) | Claude-compatible Markdown memory with `MEMORY.md` index, project/global scopes, Claude import, secret-aware auto-memory, and optional Jev classifier recall. |
-| [`workspace`](../extensions/workspace) | Checks read fingerprints before edits. File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoints` and `/rewind` with restore confirmation. |
 
 ---
 
-## Commands and shortcuts
-
-**Todo activity.** Running refers to the current turn. Paused means the turn ended with open items; it does not schedule another turn. Interrupted, Model error and Output limit indicate abnormal stops. Use `/tasks` to inspect pending items and any reported `blockedReason`.
-
-### Commands
+## Commands
 
 | Command | Extension | Purpose |
 |---|---|---|
@@ -40,31 +32,37 @@
 | `/output sift shadow \| on \| off` | output | Preview, enable or disable the optional local Sift fallback. |
 | `/output show <id>` | output | Open a recent unfiltered result. |
 | `/btw <question> \| cancel` | btw | Ask a side question, or cancel the active one. |
-| `/todos [clear \| collapse \| expand]` | todo | Show the checklist and current status. `/tasks` is an alias for `/todos`. Clearing the panel does not cancel work. |
-| `/jev feature NAME local \| auto \| shadow \| on \| off [ORDER]` | classifier | Override one feature, optionally pinning its providers. |
-| `/jev [status \| auto \| pin \| provider/model,...]` | classifier | Select a classifier and save the order for future sessions. |
 | `/memory [add \| rule \| lesson \| history \| lessons \| preview \| stats \| feedback \| migrate preview \| search \| forget \| clear \| list \| import \| auto \| review \| jev]` | memory | Manage long-term memory. |
-| `/checkpoints [status \| list \| restore \| on \| off]` | workspace | Manage code snapshots. |
-| `/rewind` | workspace | Restore code and optionally rewind the conversation tree. |
 | `/output [status \| local \| auto \| shadow \| on \| off]` | output | Review or apply classifier suggestions for repetitive shell output. |
 | `/cache [clear]` | usage | Open tab 7 or clear this session’s cache history. |
 | `/cache warming [status \| on \| off]` | usage | Cache-warming policy and budget. |
 | `/usage [session \| today \| week \| month \| all \| jev \| cache \| context]` | usage | Switch tabs with `1`–`8` or the arrow keys. |
-| `/guards [status \| on \| off]` | workspace | Enable or disable stale-read protection. |
 | `/notify [on \| off \| status]` | notify | Terminal notifications. |
 | `/context` | usage | Open tab 8: context, active tools and skills. |
-
-### Shortcuts
-
-| Key | Action |
-|---|---|
-| `Alt+T` | Collapse/expand the todo panel. |
 
 ---
 
 ## Configuration
 
+### Startup tools
+
+With stock settings, `solo` changes the interactive startup selection from `read`, `bash`, `edit` and `write` to `bash` and `tool_search` (if available). It preserves other extensions’ tools and does not edit your settings. An explicit `defaultTools` list, `--tools` or CodeMode Only takes precedence. Print, RPC and JSON modes keep their own selection. Disable `solo` and start a fresh session to restore Pi defaults. MCP servers can still activate discovery tools according to their exposure.
+
+To keep the four standard tools and add CodeMode and tool discovery, set this in `~/.pi/agent/settings.json`:
+
+```json
+{ "defaultTools": ["+codemode", "+tool_search"] }
+```
+
+Start a new session. Pi can retain the previous tools when you resume a session or run `/reload`.
+
+On Unix, Pi-core registers `background_job` as a deferred tool. Its schema stays out of the initial request. `tool_search` can load it for the next request. CodeMode scripts can call it without a search. Deferral does not restrict permissions.
+
+Keep `+tool_search` if you want to discover deferred MCP tools without writing a CodeMode script. To declare the job tool at startup, add `+background_job` to `defaultTools`. Use `--exclude-tools` to prevent registration. `/jobs` does not require a tool search. [Original output recovery](#output-filtering) uses a separate trigger.
+
 ### Jev routing
+
+The `classifier` extension is not loaded by the package. The `/jev` commands and synthetic checks below require loading it separately. Existing classifier settings can still affect output and memory.
 
 `local` is the default for both features. It uses deterministic filters and keyword recall, not a local model. Selecting a provider alone does not enable Jev. Existing explicit modes are honored. Use `/jev feature memory auto` or `/jev feature output auto` to opt in separately; replace `auto` with `local` to return to local processing. Even a preview can incur a charge.
 
@@ -117,7 +115,7 @@ The [Jev benchmarks](../benchmarks/jev/) load only when requested. `/jev benchma
 
 ### Reading large files
 
-With all four standard editing tools active, Pi-core shortens the default Pi prompt. In CodeMode Only, Responses requests also use shorter built-in descriptions and TypeScript declarations without parameter comments. Rules for hidden tools appear once, alongside their declarations. On Responses, it also shortens the stock descriptions of `codemode` and `tool_search` when present, without changing their grammar, parameters or availability. For simple outputs the prompt asks the model to validate the content before writing instead of rereading it just to confirm the write. Pi still runs each read. In hybrid mode, the model can choose between CodeMode and direct tools. Pi-core adds no preference for CodeMode. Custom prompts, project instructions, skills, memory and extension rules remain in place.
+With Bash alone or with the standard editing tools, Pi-core shortens the default Pi prompt. In CodeMode Only, Responses requests also use shorter built-in descriptions and TypeScript declarations without parameter comments. Rules for hidden tools appear once, alongside their declarations. On Responses, it also shortens the stock descriptions of `codemode` and `tool_search` when present, without changing their grammar, parameters or availability. For simple outputs the prompt asks the model to validate the content before writing instead of rereading it just to confirm the write. Pi still runs each read. In hybrid mode, the model can choose between CodeMode and direct tools. Pi-core adds no preference for CodeMode. Custom prompts, project instructions, skills, memory and extension rules remain in place.
 
 For the same stock prompt, Pi-core renders the visible skill catalog as one JSON array per line: name, full description and absolute file path. It preserves order and leaves the SDK registry, manual-only skills, slash commands, skill files and custom skills sections alone. Skill selection does not call Jev.
 
@@ -191,8 +189,6 @@ Most extensions need no configuration.
 | `PI_CACHE_WARM_IDLE_MINUTES` | usage | Idle window in minutes (default `30`, floor `1`). |
 | `PI_CACHE_WARM_IDLE_BUDGET` | usage | Maximum spend per idle window (default `0.05`). |
 | `PI_CACHE_WARM_MIN_SAVINGS` | usage | Minimum expected saving (default `0.005`). |
-| `PI_CHECKPOINT=0` | workspace | Disable checkpoint capture. |
-| `PI_CHECKPOINT_DIR` | workspace | Override the blob directory. |
 | `PI_MEMORY_DIR` | memory | Override the memory root. |
 | `PI_MEMORY_AUTO=0` | memory | Disable auto-memory. |
 | `PI_NOTIFY=0` | notify | Disable notifications. |
@@ -228,7 +224,7 @@ npm ci --ignore-scripts
 pi install "$PWD"
 ```
 
-The default manifest loads 12 extensions. On Unix with stock Pi settings, the initial tools are `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`. Other packages and `defaultTools` can change this set. Memory and checkpoint management use commands rather than model tools.
+The default manifest loads eight extensions. See [startup tools](#startup-tools). The `workspace`, `todo`, `question` and `classifier` directories are not loaded by default.
 
 > **Requirements:** pi `>= 1.10.0`, Node `>= 22.19.0`, and a Unix host for background jobs.
 
@@ -274,8 +270,7 @@ Neither suite requires live model calls.
 
 - These extensions run with **your user privileges**. They are not an OS sandbox.
 - Background jobs check the shell command before starting. This check is not a sandbox. Jobs belong to the Pi process. They survive `/reload`, but not quitting pi. Use systemd or tmux for daemons.
-- Checkpoints cover `edit` and `write`. Changes made through `bash`, MCP, or another editor are not automatically reversible.
-- `read-watch` detects that a file changed, not who changed it. It is not a lock and not a full multi-agent coordination layer.
+- Shell edits do not create checkpoints. Use Git to review and restore changes.
 - `/usage` uses persisted chat usage and process-local classifier counters. It does not invent subscription limits, and it does not include unrecorded tool costs.
 - Memory recall with Jev sends memory summaries and the current query to the selected provider. Do not store secrets in memory.
 
