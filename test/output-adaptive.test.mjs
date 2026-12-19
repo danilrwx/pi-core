@@ -13,8 +13,8 @@ async function fixture(t) {
   process.env = {...env, PI_CODING_AGENT_DIR:dir};
   t.after(async () => { process.env=env; await rm(dir,{recursive:true,force:true}); });
   const path = join(dir,'build.log');
-  const configure = mode => writeFile(join(dir,'classifier.json'),JSON.stringify({order:['demo'],features:{output:mode}}));
-  await configure('local');
+  const configure = output => writeFile(join(dir,'pi-core.json'),JSON.stringify({output}));
+  await configure(true);
   let hook;
   headTail({on(name,fn){if(name==='tool_result') hook=fn;}});
   const rows = Array.from({length:300},(_,i)=>'progress '+(i+1));
@@ -83,11 +83,9 @@ test('no additional diagnostics for quiet logs, sources, nested calls, disabled 
   rows[120]='ERROR middle';
   assert.doesNotMatch(await render({input:{command:'cat src/app.ts'}}),/ERROR middle/);
   assert.equal(await render({parentToolCallId:'outer'}),rows.slice(-10).join('\n'));
-  for(const mode of ['off','shadow']) {
-    await configure(mode);
-    assert.doesNotMatch(await render(),/ERROR middle/);
-  }
-  await configure('local');
+  await configure(false);
+  assert.doesNotMatch(await render(),/ERROR middle/);
+  await configure(true);
   rows[110]='binary\0';
   assert.doesNotMatch(await render(),/ERROR middle/);
   rows[110]='x'.repeat(1024*1024);

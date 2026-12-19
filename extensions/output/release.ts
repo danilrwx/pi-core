@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ExtensionAPI, ExtensionContext, ProjectedSessionEntry } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { featureConfig } from '../lib/classifier-config.ts';
-
-function outputEnabled() {
-  return ['local', 'auto', 'on'].includes(featureConfig('output').mode);
-}
+import { outputEnabled } from './settings.ts';
 
 const tag = (id: string) => `\n[output_release: ${id}]`;
 const marker = (id: string) => `[Released Bash output. Recover with output_read id=${id}]`;

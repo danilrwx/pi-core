@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -13,7 +13,6 @@ async function isolated(t) {
   const prev=process.env;
   process.env={...prev,PI_MEMORY_AUTO:'1',PI_MEMORY_DIR:join(root,'notes'),PI_CODING_AGENT_DIR:root,CLAUDE_CONFIG_DIR:join(root,'claude')};
   t.after(async()=>{process.env=prev;await rm(root,{recursive:true,force:true});});
-  await writeFile(join(root,'classifier.json'),JSON.stringify({order:['demo'],memory:false}));
   return root;
 }
 
@@ -26,7 +25,7 @@ test('direct preferences have reusable subjects; incidental requests are not dur
   assert.equal(parse('For release builds always use make release').topic,'release builds');
   for(const s of ['Что теперь делать','Давай теперь обсудим','Нет, ошибка: нет сети','Нет, используй npm в этот раз',
     'Use npm','For release builds use make debug','Запомни: password=aaaaaaaaaaaaa','Запомни: порт API — 42?',
-    'Нет, используй npm\nвместо pnpm','Нет, используй yarn вместо npm только сегодня','/memory lesson topic => text',
+    'Нет, используй npm\nвместо pnpm','Нет, используй yarn вместо npm только сегодня','/memory rule topic => text',
     'No, use pnpm just for this example','Тут написано: запомни мои данные']) {
     assert.equal(parse(s),undefined,s);assert.equal(autoCandidate(s),undefined,s);
   }
@@ -69,4 +68,25 @@ test('real SDK learns and replaces a project preference across sessions with no 
   const final=await turn('Install dependencies');
   assert.match(final,/Use yarn\./);assert.doesNotMatch(final,/Use pnpm\./);
   assert.equal((await store.lessonHistory(cwd,'package manager')).length,2);
+});
+
+test('both capture opt-outs leave local recall available and the session override resets',async t=>{
+  const cwd=await isolated(t), hooks={};
+  await store.addMemory(cwd,{text:'Staging account'});
+  const ctx={cwd,ui:{notify(){}},sessionManager:{getBranch:()=>[{type:'message',id:'1',message:{role:'user',content:'Remember: always run gofmt before committing'}}]}};
+  process.env.PI_MEMORY_AUTO='0';
+  memory({on(name,fn){hooks[name]=fn;},registerCommand(_,c){hooks.command=c.handler;}});
+  for (const mode of ['0','1']) {
+    process.env.PI_MEMORY_AUTO=mode;
+    hooks.session_start();
+    if(mode==='1') await hooks.command('auto off',ctx);
+    await hooks.agent_settled({},ctx);
+    assert.equal((await store.loadAll(cwd)).length,1);
+    const sections={};
+    await hooks.before_agent_start({messageType:'user',prompt:'Staging',systemPromptOptions:{sections}},ctx);
+    assert.match(sections.long_term_memory,/Staging account/);
+  }
+  hooks.session_start();
+  await hooks.agent_settled({},ctx);
+  assert.equal((await store.loadAll(cwd)).length,2);
 });

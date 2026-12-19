@@ -53,11 +53,4 @@ The `web-tree-sitter` runtime version is recorded in package-lock.json.
 - WASM SHA-256:
   `8292919c88a0f7d3fb31d0cd0253ca5a9531bc1ede82b0537f2c63dd8abe6a7a`
 
-The `todo` tool and panel are written locally; Maki `todo_write` (MIT) and
-`@juicesharp/rpiv-todo` (MIT) informed the behaviour, but no code is copied.
-
-The `question` tool is adapted from Pi's official `questionnaire.ts` example
-(Pi is MIT); it was rewritten for Maki-style multi-select, free-text answers and
-dismissal, with no rpiv/third-party code copied.
-
 Partial-output labeling and read tracking are written locally.

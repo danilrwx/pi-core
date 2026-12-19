@@ -7,7 +7,7 @@ import { jiti } from "./host.mjs";
 
 const data = await jiti.import("../extensions/usage/data.ts");
 const { default: usageExtension } = await jiti.import("../extensions/usage/index.ts");
-const { renderUsage, renderTabs, renderModelTable, summaryFor, renderClassifiers } = await jiti.import("../extensions/usage/view.ts");
+const { renderUsage, renderTabs, renderModelTable, summaryFor } = await jiti.import("../extensions/usage/view.ts");
 const theme = { fg: (_token, text) => text, bold: (text) => text };
 
 test("usage registers three commands and no model-price status", () => {
@@ -34,17 +34,6 @@ test("rates come from the selected model and local registry; unpriced usage is n
   assert.match(panel, /Unknown cost for 2 messages/);
   assert.doesNotMatch(panel, /free|NaN/);
   for (const total of [undefined, null, 0, -1, NaN, Infinity]) assert.equal(data.costOf({ cost: { total } }), undefined);
-});
-
-test("classifier panel is process-scoped and distinguishes missing costs", () => {
-  assert.match(renderUsage({}, 100, theme, "jev").join("\n"), /this process only/);
-  const row = { feature: "output", model: "multiple", calls: 5, errors: 1, applied: 3, avgMs: 42, savedChars: 20 };
-  const text = renderClassifiers([row, { ...row, model: "small", cost: 0.003 }], 100).join("\n");
-  assert.match(text, /output · multiple/);
-  assert.match(text, /5 calls · 1 errors · 3 applied · avg 42 ms/);
-  assert.match(text, /20 chars saved · cost unknown/);
-  assert.match(text, /cost \$0\.0030/);
-  assert.match(renderClassifiers([], 80).join("\n"), /No classifier calls/);
 });
 
 function point(overrides = {}) {
@@ -85,7 +74,7 @@ test("usage parses assistant, model_change and auxiliary entries", () => {
   assert.equal(points[1].source, "auxiliary");
 });
 
-test("the panel has five periods and shows cost, tokens, cache and hit rate", () => {
+test("the panel has four tabs and shows cost, tokens, cache and hit rate", () => {
   const empty = data.summarize([]);
   const summary = data.summarize([
     point({ id: "a", provider: "deepseek", model: "deepseek-flash", cost: 1.5, input: 12_000, output: 900, cacheRead: 380_000, cacheWrite: 40_000 }),
@@ -94,11 +83,8 @@ test("the panel has five periods and shows cost, tokens, cache and hit rate", ()
   const usage = { currentSessionId: "s1", current: summary, today: summary, week: summary, month: empty, all: summary };
 
   const session = renderUsage(usage, 100, theme, "session").join("\n");
-  assert.match(session, /session/);
-  assert.match(session, /today/);
-  assert.match(session, /week/);
-  assert.match(session, /month/);
-  assert.match(session, /all time/);
+  assert.match(session, /Session +History +Cache +Context/);
+  assert.doesNotMatch(session, /Today|Week|Month|All|Jev|classifier/);
   assert.match(session, /\$1\.80/, "total cost for the period");
   assert.match(session, /in 912\.0k · out 38\.9k/, "totals aggregate every model of the period");
   assert.match(session, /cached 380\.0k/);
@@ -109,22 +95,25 @@ test("the panel has five periods and shows cost, tokens, cache and hit rate", ()
   assert.match(session, /msgs/);
   assert.doesNotMatch(session, /limit/i, "no invented subscription limits");
 
-  // Another tab is another period, and the context bar belongs to the session only.
+  // History has its own period selector, and the context bar belongs to the session only.
   const month = renderUsage(usage, 100, theme, "month").join("\n");
+  assert.match(month, /Today +Week +Month +All/);
   assert.match(month, /since the 1st/);
+  assert.match(month, /hit unknown/);
   assert.doesNotMatch(month, /context [█░]/);
   assert.match(month, /no recorded model usage in this period/);
   assert.equal(summaryFor(usage, "month"), empty);
   assert.equal(summaryFor(usage, "all"), summary);
 });
 
-test("the tab strip marks the active period and the table fits any width", () => {
-  const strip = renderTabs("week", 80, theme);
-  assert.match(strip, /week/);
+test("the tab strip marks the active view and the table fits any width", () => {
+  const strip = renderTabs("history", 80, theme);
+  assert.match(strip, /History/);
   assert.doesNotMatch(strip, /agents/i);
-  assert.match(renderTabs("all", 80, { ...theme, bg: (_token, text) => `[${text}]` }), /\[ all time \]/);
+  assert.match(renderTabs("history", 80, { ...theme, bg: (_token, text) => `[${text}]` }), /\[ History \]/);
 
-  const summary = data.summarize([point()]);
+  const summary = data.summarize([point(), point({ model: 'output-only', input: 0, cacheRead: 0 })]);
+  assert.match(renderModelTable(summary, 100, theme).join('\n'), /output-only.*\?/);
   for (const width of [56, 78, 100, 140]) {
     const lines = renderModelTable(summary, width, theme);
     for (const line of lines) {
@@ -179,25 +168,25 @@ test("cache and context shortcuts share lazy usage tabs and session-scoped clear
   }
   for (session of ["b", "a"]) hooks.turn_end({ message: { role: "assistant", usage: { input: 10, cacheRead: 90, cacheWrite: 0 } } }, ctx);
   await commands.cache("", ctx);
-  assert.match(text(), /usage · cache/);
+  assert.match(text(), /usage · Cache/);
   assert.match(text(), /90% cached/);
   assert.equal(reads, 0);
-  await jump("8");
+  await jump("4");
   assert.match(text(), /80\.0% used/);
   assert.match(text(56), /Skills \(1\): example/);
-  assert.match(text(56), /1-8 jump/);
+  assert.match(text(56), /1-4 jump/);
   panel.handleInput("9");
-  assert.match(text(), /usage · context/);
-  await jump("7");
+  assert.match(text(), /usage · Context/);
+  await jump("3");
   assert.match(text(), /90% cached/);
   await jump("l");
-  assert.match(text(), /usage · context/);
+  assert.match(text(), /usage · Context/);
   assert.equal(reads, 1);
   await commands.context("", ctx);
-  assert.match(text(), /usage · context/);
-  for (const [view, expected] of [["context", /80\.0% used/], ["cache", /90% cached/], ["jev", /this process only/]]) {
+  assert.match(text(), /usage · Context/);
+  for (const [view, expected] of [["context", /80\.0% used/], ["cache", /90% cached/]]) {
     await commands.usage(view, ctx);
-    assert.ok(text().includes("usage · " + view));
+    assert.ok(text().toLowerCase().includes("usage · " + view));
     assert.match(text(), expected);
   }
   await commands.cache("clear", ctx);
@@ -245,23 +234,47 @@ test("usage completes public views and opens the requested period", async t => {
     rmSync(dir, { recursive: true, force: true });
   });
   const commands = {};
-  usageExtension({ on() {}, registerCommand(name, spec) { commands[name] = spec; } });
+  usageExtension({ on() {}, registerCommand(name, spec) { commands[name] = spec; }, sendMessage(message) { text = message.content; } });
   const { handler, getArgumentCompletions } = commands.usage;
-  assert.deepEqual(getArgumentCompletions("").map(c => c.value), ["cache", "context", "jev", "session", "today", "week", "month", "all"]);
-  let text;
+  assert.deepEqual(getArgumentCompletions("").map(c => c.value), ["session", "history", "cache", "context"]);
+  assert.deepEqual(getArgumentCompletions('history ').map(c => c.value), ['history today','history week','history month','history all']);
+  let text, panel;
   const ctx = {
     hasUI: true, getContextUsage: () => undefined,
     sessionManager: { getSessionId: () => "test", getSessionFile: () => undefined, getBranch: () => [] },
-    ui: { custom(factory) { text = factory({}, theme, {}, () => {}).render(100).join("\n"); },
+    ui: { custom(factory) { panel = factory({requestRender(){}}, theme, {}, () => {}); text = panel.render(100).join("\n"); },
       notify(message) { text = message; } },
   };
-  for (const [view, expected] of [["session", /no recorded model usage/], ["today", /since midnight/],
+  for (const [view, expected] of [["today", /since midnight/],
     ["week", /since Monday/], ["month", /since the 1st/], ["all", /everything on this machine/]]) {
-    await handler(view, ctx);
-    assert.ok(text.includes("usage · " + view));
-    assert.match(text, expected);
+    for (const command of [view,'history '+view]) {
+      await handler(command,ctx);
+      assert.match(text,/usage · History/);
+      assert.match(text,expected);
+    }
   }
-  for (const invalid of ["agents", "day", "classifiers", "cache clear", "warming"]) {
+  await handler('',ctx);
+  assert.match(text,/usage · Session/);
+  await handler('history',ctx);
+  const frame = () => panel.render(56).join('\n');
+  assert.match(frame(), /since midnight/);
+  for(const [key,expected] of [[']',/since Monday/],[']',/since the 1st/],[']',/everything on this machine/],[']',/since midnight/],['[',/everything on this machine/]]) {
+    panel.handleInput(key);
+    assert.match(frame(),expected);
+  }
+  for (const key of ['1','2']) {
+    panel.handleInput(key);
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  assert.match(frame(),/everything on this machine/);
+  ctx.hasUI=false;
+  await handler('session',ctx);
+  assert.match(text,/Session:.*Today:.*Week:.*Month:.*All:/s);
+  assert.doesNotMatch(text,/classifier|Jev|NaN|undefined/i);
+  await handler('history month',ctx);
+  assert.match(text,/since the 1st/);
+  assert.doesNotMatch(text,/since midnight/);
+  for (const invalid of ["agents", "day", "jev", "classifiers", "history day", "history today week", "cache clear", "warming"]) {
     await handler(invalid, ctx);
     assert.match(text, /^Usage:/);
   }

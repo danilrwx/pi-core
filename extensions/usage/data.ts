@@ -60,16 +60,15 @@ export interface UsageData {
   context?: { tokens: number; contextWindow: number };
 }
 
-/** The five tabs of the usage panel, in reading order. */
-export const USAGE_PERIODS = [
-  { key: "session", label: "session" },
-  { key: "day", label: "today" },
-  { key: "week", label: "week" },
-  { key: "month", label: "month" },
-  { key: "all", label: "all time" },
+export const HISTORY_PERIODS = [
+  { key: "day", label: "Today" },
+  { key: "week", label: "Week" },
+  { key: "month", label: "Month" },
+  { key: "all", label: "All" },
 ] as const;
 
-export type UsagePeriod = typeof USAGE_PERIODS[number]["key"];
+export type HistoryPeriod = typeof HISTORY_PERIODS[number]["key"];
+export type UsagePeriod = "session" | HistoryPeriod;
 
 const CACHE_VERSION = 3;
 const CACHE_FILE = "usage-cache.json";

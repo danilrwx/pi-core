@@ -11,8 +11,7 @@ function compact(command, lines, kind) {
   const original = lines.join('\n');
   const plan = candidate(original, command);
   assert.deepEqual(plan?.kindsPresent, [kind]);
-  assert.doesNotMatch(JSON.stringify(plan.request()), /PRIVATE|TS2345|CVE-|src\//);
-  const { output } = plan.render(new Set([kind]));
+  const { output } = plan.render();
   assert.ok(original.length - output.length >= 512);
   assert.ok(Buffer.byteLength(original) > Buffer.byteLength(output));
   return output;
@@ -41,22 +40,22 @@ test('version transitions survive reductions of otherwise routine dependency and
   }
 });
 
-test('lint shortening retains every path, line and column in order, even duplicate locations', () => {
+test('lint output retains paths, duplicate locations and diagnostic text', () => {
   const locations = rows(i => `src/package${i % 25}.go:${10 + i % 25}:3`);
   const lines = locations.map(path => `${path}: repeated spelling diagnostic (stylecheck)`);
-  const output = compact('golangci-lint run ./...', lines, 'lint');
-  assert.deepEqual(output.split('\n').filter(l => l.startsWith('src/')).map(l => l.split(': ')[0]), locations);
+  const output = lines.join('\n');
+  assert.equal(candidate(output,'golangci-lint run ./...'), undefined);
+  assert.equal(safeBash(lines, output.replace('spelling','other')), false);
   assert.equal(safeBash(lines, output.replace('package4.go:14:3', 'package4.go:14:4')), false);
-  assert.equal(safeBash(lines, output.replace('src/package5.go:15:3\n', '')), false);
+  assert.equal(safeBash(lines, output.replace(lines[5] + '\n', '')), false);
 });
 
-test('generated overview keeps warning literals and refuses an unsafe or negligible reduction', () => {
+test('generic grouping skips generated patches and protected test lines', () => {
   const header = ['diff --git a/package-lock.json b/package-lock.json', '@@ -1 +1,100 @@'];
   const lines = rows(i => `+  "package-${i}": "ordinary entry"`);
   lines[42] = '+  "password": "PRIVATE"';
   lines[43] = '+  "version": "3.4.5"';
-  const output = compact('git diff # overview', [...header, ...lines], 'generated');
-  assert.ok(output.includes(lines.slice(42,44).join('\n')));
+  assert.equal(candidate([...header, ...lines].join('\n'), 'git diff # overview'), undefined);
   assert.equal(candidate(rows(i => `ok ${i+1} - src/code.ts:${i}:4`).join('\n'), 'node --test'), undefined);
   assert.equal(candidate([...header, ...lines.slice(0,7)].join('\n'), 'git diff # overview'), undefined);
 });

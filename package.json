@@ -10,9 +10,7 @@
     "test:agent-features": "node --test --test-concurrency=1 test/*.test.mjs test/*.test.ts",
     "typecheck:agent-features": "tsc --project tsconfig.agent-features.json",
     "third-party:check": "node scripts/third-party.mjs check",
-    "third-party:lock": "node scripts/third-party.mjs lock",
-    "test:jev": "node --test benchmarks/jev/*.test.ts test/battery.test.ts test/task-profile.test.ts test/prompt-benchmark.test.ts test/classifier-benchmark.test.ts",
-    "typecheck:jev": "tsc --project tsconfig.jev.json"
+    "third-party:lock": "node scripts/third-party.mjs lock"
   },
   "dependencies": {
     "shell-quote": "^1.12.0",

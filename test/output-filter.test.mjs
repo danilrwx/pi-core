@@ -1,14 +1,38 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { jiti, sdk } from './host.mjs';
 
 const filter = await jiti.import('../extensions/output/filter.ts');
-const settings = await jiti.import('../extensions/lib/classifier-config.ts');
+const {outputEnabled, setOutputEnabled} = await jiti.import('../extensions/output/settings.ts');
 
-test('bash filter: shadow before activation, counts only, fail open', async t => {
+test('job starts keep the handle, log and mode warning without changing nested calls or other actions', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-job-output-'));
+  t.mock.property(process, 'env', {...process.env, PI_CODING_AGENT_DIR:dir});
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const {localSavings} = await jiti.import('../extensions/lib/local-savings.ts');
+  const hooks = {};
+  filter.default({on(name,fn){hooks[name]=fn;}, registerCommand(){}});
+  const ctx = {sessionManager:{getSessionId:()=>dir}};
+  const details = {name:'check', log:'/tmp/тест.log', command:'echo private', pid:42, ownerPid:12};
+  const warning = '\nNon-interactive mode warning.\n';
+  const raw = JSON.stringify(details,null,2) + '\n' + warning;
+  const event = {toolName:'background_job',input:{action:'start'},details,content:[{type:'text',text:raw}]};
+  const run = patch => hooks.tool_result({...event,...patch},ctx);
+  const text = JSON.stringify({name:details.name,log:details.log}) + '\n' + warning;
+  assert.deepEqual(await run(),{content:[{type:'text',text}]});
+  for (const patch of [{isError:true},{parentToolCallId:'outer'},{structuredContent:details},{details:null},
+    {input:{action:'status'}},{input:{action:'stop'}},{content:[{type:'text',text:'custom result'}]}]) {
+    assert.equal(await run(patch),undefined);
+  }
+  setOutputEnabled(false);
+  assert.equal(await run(),undefined);
+  assert.deepEqual(localSavings(dir),[{category:'Background jobs',count:1,bytes:Buffer.byteLength(raw)-Buffer.byteLength(text)}]);
+});
+
+test('output toggles local filtering immediately and leaves unsupported or mixed plans raw', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-filter-'));
   const prior = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -17,26 +41,17 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
     else process.env.PI_CODING_AGENT_DIR = prior;
     rmSync(dir, {recursive:true, force:true});
   });
-  assert.equal(settings.configPath(), join(dir,'classifier.json'));
-  writeFileSync(settings.configPath(), JSON.stringify({order:['demo'],features:{output:'off'}}), {flag:'wx'});
-  let hook, command, probability = 0.96;
-  const requests = [], notes = [];
-  const commands = {};
-  filter.default({on(name, fn) { hook = fn; }, registerCommand(name, cmd) { commands[name] = cmd; }});
+  const hooks = {}, commands = {}, notes = [], viewed = [];
+  filter.default({on(name,fn){hooks[name]=fn;}, registerCommand(name,cmd){commands[name]=cmd;}});
   assert.deepEqual(Object.keys(commands), ['output']);
-  command = commands.output.handler;
-  const complete = commands.output.getArgumentCompletions;
-  assert.deepEqual(complete('').map(item => item.value), ['local','auto','on','off','shadow','status','show','sift']);
-  assert.deepEqual(complete('sh').map(item => item.value), ['shadow','show']);
-  assert.equal(complete('show '), null);
-  const ctx = {ui:{notify: msg => notes.push(msg)}, modelRegistry:{
-    getModelsOfType: () => [{provider:'demo',id:'jev-test'}], getProviderAuthStatus: () => ({configured:true}),
-    async classify(model, body) {
-      requests.push(body);
-      if (probability === null) throw new Error('offline');
-      return {stopReason:'stop',answers:Object.fromEntries(Object.keys(body.questions).map(k => [k,{type:'bool',probability}]))};
-    },
-  }};
+  const {handler:command, getArgumentCompletions:complete} = commands.output;
+  assert.deepEqual(complete('').map(item => item.value), ['on','off','status','show']);
+  assert.deepEqual(complete('sh').map(item => item.value), ['show']);
+  assert.equal(complete('show '),null);
+  const ctx = {ui:{notify:msg => notes.push(msg),editor:(_,text) => viewed.push(text)},sessionManager:{getSessionId:()=>dir}};
+  const hook = hooks.tool_result;
+  assert.equal(outputEnabled(),true);
+  await command('off',ctx);
   const input = {command:`for i in {1..100}; do echo 'PRIVATE duplicate'; done; echo 'warning: keep'; for i in {1..100}; do echo "Progress: $i%"; done; echo done`};
   const result = await sdk.createBashToolDefinition(dir).execute('test', input);
   const event = {toolName:'bash',input,...result};
@@ -44,74 +59,38 @@ test('bash filter: shadow before activation, counts only, fail open', async t =>
   assert.match(notes.at(-1), /Output filter: off/);
   await command('status',ctx);
   assert.equal(notes.at(-1), notes.at(-2));
-  for (const invalid of ['on extra', 'status extra', 'unknown']) {
+  for (const invalid of ['on extra', 'status extra', 'unknown', 'local', 'shadow', 'auto']) {
     await command(invalid,ctx);
     assert.match(notes.at(-1), /Use \/output /);
-    assert.equal(settings.featureConfig('output').mode, 'off');
+    assert.equal(outputEnabled(), false);
   }
-  await command('auto',ctx);
-  assert.equal(settings.featureConfig('output').mode, 'auto');
-  await command('off',ctx);
-  await command('on',ctx);
-  assert.match(notes.at(-1),/\/output shadow/);
   assert.equal(await hook(event,ctx),undefined);
-  await command('shadow',ctx);
+  await command('on',ctx);
+  assert.equal(outputEnabled(),true);
   for (const extra of [{isError:true},{parentToolCallId:'nested'},{structuredContent:{...result.structuredContent,exit_code:1}},{structuredContent:{...result.structuredContent,truncated:true}}]) {
     assert.equal(await hook({...event,...extra},ctx),undefined);
   }
-  assert.equal(requests.length,0);
-  assert.equal(await hook(event,ctx),undefined);
-  assert.match(notes.at(-1),/^local: would omit/);
-  assert.equal(requests.length,0);
-  await command('on',ctx);
-  assert.equal(settings.featureConfig('output').mode,'shadow', 'local preview is not a Jev sample');
-  const log = `${result.content[0].text}\n${rows(i => `✔ PRIVATE test ${i} (21ms)`)}`;
-  const review = () => hook({...event, input:{command:'node --test'}, content:[{type:'text',text:log}],
-    structuredContent:{...event.structuredContent,output:log}},ctx);
-  assert.equal(await review(),undefined);
-  assert.match(notes.at(-1),/^demo\/jev-test: would omit/);
-  assert.equal(requests.length,1);
-  assert.deepEqual(Object.keys(requests[0].questions),['duplicates','progress','tests']);
-  assert.doesNotMatch(JSON.stringify(requests),/PRIVATE|warning: keep|node --test/);
-  assert.equal(requests[0].state.progress,98);
-  const saved = settings.classifierConfig();
-  await settings.saveClassifier({...saved, order:['other']});
-  await command('on',ctx);
-  assert.equal(settings.featureConfig('output').mode,'shadow');
-  await settings.saveClassifier(saved);
-  await command('on',ctx);
-  const out = await hook(event,ctx);
-  assert.equal(out.content[0].text,out.structuredContent.output);
-  assert.match(out.content[0].text,/98 identical lines omitted[\s\S]*warning: keep[\s\S]*98 progress updates omitted[\s\S]*done/);
-  assert.equal(out.structuredContent.exit_code,0);
-  assert.equal(requests.length,1);
-  assert.match((await review()).content[0].text,/98 identical lines omitted[\s\S]*98 progress updates omitted[\s\S]*58 passing tests omitted/);
-  for (probability of [0.2,NaN,null]) assert.equal(await review(),undefined);
-  assert.equal(requests.length,5);
+  const filtered = await hook(event,ctx);
+  const output = filtered.content[0].text;
+  assert.equal(filtered.structuredContent.output,output);
+  const id = output.match(/\/output show ([\w-]+)/)[1];
+  assert.equal(output, 'PRIVATE duplicate\n[98 identical lines omitted]\nPRIVATE duplicate\nwarning: keep\nProgress: 1%\n[98 progress updates omitted]\nProgress: 100%\ndone\n\n[Original: /output show '+id+' (last 12, 30 min)]');
+  const run = (command,text) => hook({...event,input:{command},content:[{type:'text',text}],structuredContent:{...event.structuredContent,output:text}},ctx);
   const build = rows(i => 'Compiling private-'+i+' v1.2.3')+'\nwarning: keep\nArtifact ID: X';
-  const built = await hook({...event,input:{command:'make build'},content:[{type:'text',text:build}],
-    structuredContent:{...event.structuredContent,output:build}},ctx);
-  assert.match(built.content[0].text,/58 build steps omitted[\s\S]*warning: keep\nArtifact ID: X/);
-  assert.equal(requests.length,5);
-  const mixed = [rows(i => `   Compiling private-${i} v1.0.0`), rows(i => `test private_${i} ... ok`)].join('\n');
-  const run = () => hook({...event, input:{command:'cargo test'}, content:[{type:'text',text:mixed}],
-    structuredContent:{...event.structuredContent,output:mixed}},ctx);
-  const answers = {tests:{type:'bool',probability:0.99},build:{type:'bool',probability:0.1}};
-  ctx.modelRegistry.classify = async (_, body) => {
-    requests.push(body);
-    return {stopReason:'stop',answers};
-  };
-  const filtered = await run();
-  assert.match(filtered.content[0].text,/Compiling private-30/);
-  assert.doesNotMatch(filtered.content[0].text,/test private_30/);
-  assert.deepEqual(Object.keys(requests.at(-1).questions),['build','tests']);
-  assert.doesNotMatch(JSON.stringify(requests.at(-1)),/private|cargo test/);
-  delete answers.build;
-  assert.equal(await run(),undefined);
+  assert.match((await run('make build',build)).content[0].text,/58 build steps omitted[\s\S]*warning: keep\nArtifact ID: X/);
+  const passing = rows(i => '✔ test '+i+' (21ms)');
+  assert.equal(await run('node --test',passing),undefined);
+  const successful = passing+'\nℹ tests 60\nℹ suites 0\nℹ pass 60\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 110';
+  assert.match((await run('node --test',successful)).content[0].text,/58 passing tests omitted/);
+  assert.equal(await run('node --test',result.content[0].text+passing),undefined);
+  assert.equal(await run('cargo test',build+'\n'+rows(i => 'test private_'+i+' ... ok')),undefined);
+  assert.equal(await run('git status',rows(i => '\tmodified:   private/entry'+i+'.go')),undefined);
+  assert.equal(await run('cat file.yaml',rows(i => 'unique line number '+i)),undefined);
+  assert.equal(await run('make build # raw',build),undefined);
   await command('off',ctx);
-  const count = requests.length;
   assert.equal(await hook(event,ctx),undefined);
-  assert.equal(requests.length,count);
+  await command('show '+id,ctx);
+  assert.deepEqual(viewed,[result.content[0].text]);
 });
 
 const { candidate } = await jiti.import('../extensions/output/compact.ts');
@@ -130,27 +109,13 @@ for (const [command, kind, example] of [
     const text = `${rows(example)}\n${protectedText}${rows(example)}\nSUMMARY: 120\n`;
     const plan = candidate(text,command);
     assert.deepEqual(plan.kindsPresent,[kind]);
-    assert.doesNotMatch(JSON.stringify([plan.questions,plan.state]),/private/);
-    assert.equal(plan.render(new Set()),undefined);
-    const {output} = plan.render(new Set([kind]));
+    const {output} = plan.render();
     assert.ok(output.startsWith(example(0)) && output.endsWith(`${example(59)}\nSUMMARY: 120\n`));
     assert.ok(output.includes(protectedText));
-    assert.equal(plan.state[kind],116);
     assert.equal(candidate(text,'cat log'),undefined);
     assert.equal(candidate(text,command+' | cat'),undefined);
   });
 }
-
-test('Jev receives only counts and fixed questions for single and mixed categories', () => {
-  const plan = candidate(rows(i => `✔ private test ${i} (21ms)`),'node --test');
-  const request = plan.request();
-  assert.deepEqual(request.state,{lines:60,eligible:58});
-  assert.deepEqual(Object.keys(request.questions),['tests']);
-  const mixed = candidate(rows(i => `   Compiling private-${i} v1.0.0`)+'\n'+rows(i => `test private_${i} ... ok`),'cargo test');
-  assert.deepEqual(mixed.request(),{state:mixed.state,questions:mixed.questions});
-  assert.ok(Object.values(mixed.request().state).every(Number.isSafeInteger));
-  assert.doesNotMatch(JSON.stringify([request, mixed.request()]),/private|cargo test/);
-});
 
 test('output status separates UTF-8 bytes from shadow repeats; new turns and separate sessions do not share hashes', async () => {
   const {outputMeter} = await jiti.import('../extensions/output/meter.ts');
@@ -174,7 +139,7 @@ test('output status separates UTF-8 bytes from shadow repeats; new turns and sep
   assert.equal(meter.report('unknown'),'');
 });
 
-test('grep groups paths only after preview and opt-in; every match can be reconstructed', async t => {
+test('grep groups paths immediately when enabled; every match can be reconstructed', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-group-'));
   const prior = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -183,7 +148,6 @@ test('grep groups paths only after preview and opt-in; every match can be recons
     else process.env.PI_CODING_AGENT_DIR = prior;
     rmSync(dir, {recursive:true, force:true});
   });
-  const config = mode => writeFileSync(settings.configPath(), JSON.stringify({order:['demo'],features:{output:mode}}));
   const hooks={}, notes=[];
   let status;
   filter.default({on(name,fn){hooks[name]=fn;}, registerCommand(_,cmd){status=cmd.handler;}});
@@ -191,11 +155,10 @@ test('grep groups paths only after preview and opt-in; every match can be recons
   const text = rows(i => `extensions/feature-${i<25?'A':'B'}/private.ts:${i+1}:   код: ${i}  `);
   const event={toolName:'grep',input:{pattern:'код'},content:[{type:'text',text}]};
   const send = patch => hooks.tool_result({...event,...patch},ctx);
-  config('auto');
-  assert.equal(await send(),undefined);
-  assert.equal(await send(),undefined);
+  setOutputEnabled(true);
+  const compact = (await send()).content[0].text;
   await status('status',ctx);
-  assert.match(notes.at(-1),/grep preview/);
+  assert.match(notes.at(-1),/grep ×1:/);
   assert.doesNotMatch(notes.at(-1),/private|код/);
   ctx.sessionManager.getBranch = () => [{type:'message', message:{role:'assistant',usage:{input:10,output:7,cacheRead:90}}}];
   await status('status',ctx);
@@ -203,12 +166,10 @@ test('grep groups paths only after preview and opt-in; every match can be recons
   ctx.sessionManager.getBranch = () => [{type:'message',message:{role:'assistant',usage:{input:10,output:7,cacheRead:90,cacheWrite:0,cost:{total:0.01}}}}];
   await status('status',ctx);
   assert.match(notes.at(-1), /cache hit 90.0% · cost USD 0.010000/);
-  config('on');
   for (const patch of [{isError:true},{parentToolCallId:'script'},{details:{linesTruncated:true}},
     {structuredContent:{}},{input:{context:1}},{input:{limit:20}},{content:[{type:'text',text:text+'\nunknown'}]}]) {
     assert.equal(await send(patch),undefined);
   }
-  const compact = (await send()).content[0].text;
   let path;
   const restored = compact.split('\n').flatMap(line => {
     if (line.startsWith('File: ')) {path=line.slice(6);return [];}
@@ -216,7 +177,7 @@ test('grep groups paths only after preview and opt-in; every match can be recons
   }).join('\n');
   assert.equal(restored,text);
   assert.equal(event.content[0].text,text);
-  config('off');
+  setOutputEnabled(false);
   assert.equal(await send(),undefined);
 });
 
@@ -258,7 +219,7 @@ test('Unicode grep paths use UTF-8 byte deltas; estimates and restores are count
 test('only successful Jest and Vitest suite rows are grouped, never failures or arbitrary scripts', () => {
   for (const [command,example] of [['npx jest',i=>`PASS src/components/widget-${i}.test.ts`],['vitest run',i=>` ✓ src/components/widget-${i}.spec.ts (5 tests) ${i+1}ms`]]) {
     const text=rows(i=>i===30?'FAIL src/problem.test.ts':example(i));
-    const result=candidate(text,command).render(new Set(['tests']));
+    const result=candidate(text,command).render();
     assert.match(result.output,/FAIL src\/problem.test.ts/);
     assert.equal(candidate(text,'cat results'),undefined);
     assert.equal(candidate(text,command+' | cat'),undefined);

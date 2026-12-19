@@ -7,6 +7,7 @@ import { jiti } from "./host.mjs";
 
 const store = await jiti.import("../extensions/memory/store.ts");
 const plugin = await jiti.import("../extensions/memory/index.ts");
+const { importClaude } = await import('../scripts/memory.ts');
 
 test("memory keeps the user command and automatic hooks without registering a model tool", () => {
   const tools = [], commands = new Map(), hooks = new Set();
@@ -17,7 +18,9 @@ test("memory keeps the user command and automatic hooks without registering a mo
   });
   assert.deepEqual(tools, []);
   assert.equal(typeof commands.get("memory")?.handler, "function");
-  for (const hook of ["agent_settled", "before_agent_start", "tool_result"]) assert.ok(hooks.has(hook));
+  assert.deepEqual(commands.get('memory').getArgumentCompletions('').map(c=>c.value),
+    ['add','rule','history','search','list','forget','clear','auto']);
+  for (const hook of ["agent_settled", "before_agent_start", "session_start"]) assert.ok(hooks.has(hook));
 });
 
 test("memory store isolates projects, dedupes, searches and forgets", async () => {
@@ -51,10 +54,6 @@ test("memory store isolates projects, dedupes, searches and forgets", async () =
 
 test("memory extension recalls relevant notes into a prompt section and drops it when irrelevant", async t => {
   const dir = await mkdtemp(join(tmpdir(), "pi-memory-ext-"));
-  const prior = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = dir;
-  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; });
-  await writeFile(join(dir,'classifier.json'), JSON.stringify({order:['openrouter'],memory:false}));
   const previous = process.env.PI_MEMORY_DIR;
   process.env.PI_MEMORY_DIR = dir;
   try {
@@ -100,14 +99,21 @@ test("importClaude copies Claude project memory once and keeps its type and desc
     await mkdir(source, { recursive: true });
     await writeFile(join(source, "MEMORY.md"), "- [Rule](rule.md) — do it\n");
     await writeFile(join(source, "rule.md"), `---\nname: rule\ndescription: "Never force push"\nmetadata: \n  node_type: memory\n  type: feedback\n  originSessionId: session-1\n---\n\nNever force push main.\n\n**Why:** shared branch.\n`);
-    assert.equal(await store.importClaude("/repo/a"), 1);
+    const hooks = {};
+    plugin.default({on(name,fn){hooks[name]=fn;}, registerCommand(){}});
+    await hooks.session_start({}, {cwd:'/repo/a'});
+    assert.deepEqual(await store.loadAll('/repo/a'), []);
+    assert.equal(await importClaude("/repo/a"), 1);
     const all = await store.loadAll("/repo/a");
     assert.equal(all.length, 1);
     assert.equal(all[0].id, "rule");
     assert.equal(all[0].type, "feedback");
     assert.equal(all[0].description, "Never force push");
     assert.match(all[0].text, /Never force push main/);
-    assert.equal(await store.importClaude("/repo/a"), 0);
+    assert.equal(await importClaude("/repo/a"), 0);
+    await writeFile(join(source,'rule.md'), 'Different content');
+    assert.equal(await importClaude('/repo/a'), 0);
+    assert.deepEqual(await store.loadAll('/repo/a'), all);
   } finally {
     if (previous.memory === undefined) delete process.env.PI_MEMORY_DIR; else process.env.PI_MEMORY_DIR = previous.memory;
     if (previous.claude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous.claude;
@@ -131,57 +137,6 @@ test("explicit remember requests are captured automatically", async () => {
     await handlers.get("agent_settled")({}, ctx);
     assert.equal((await store.loadAll("/repo/a")).length, 1, "the same request is deduplicated");
   } finally {
-    if (previous === undefined) delete process.env.PI_MEMORY_DIR; else process.env.PI_MEMORY_DIR = previous;
-  }
-});
-
-test("Jev recall uses summaries, caches decisions and falls back to keywords on errors", async () => {
-  const before = process.env.PI_CODING_AGENT_DIR;
-  const dir = await mkdtemp(join(tmpdir(), "pi-memory-jev-"));
-  process.env.PI_CODING_AGENT_DIR = dir;
-  await writeFile(join(dir,'classifier.json'), JSON.stringify({order:['openrouter'], memory:true}));
-  const previous = process.env.PI_MEMORY_DIR;
-  process.env.PI_MEMORY_DIR = dir;
-  try {
-    await store.addMemory("/repo/a", { text: "Deploy uses the staging cluster first", description: "Deploy order" });
-    await store.addMemory("/repo/a", { text: "Use pnpm for package installs", description: "Package manager" });
-    const handlers = new Map();
-    plugin.default({ on(name, fn) { handlers.set(name, fn); }, registerTool() {}, registerCommand() {} });
-    let calls = 0;
-    const ctx = {
-      cwd: "/repo/a",
-      sessionManager: { getBranch: () => [], getSessionId: () => "s" },
-      ui: { notify() {} },
-      signal: undefined,
-      modelRegistry: {
-        getModelsOfType(_type, provider) { return provider === 'openrouter' ? [{provider,id:'typesafe/jev-1.13'}] : []; },
-        getProviderAuthStatus() { return {configured:true}; },
-        async classify(_model, request) {
-          calls++;
-          const answers = {};
-          request.state.candidates.forEach((candidate, index) => {
-            answers[`c${index}`] = { type: "bool", probability: /deploy/i.test(candidate.description) ? 0.95 : 0.1 };
-          });
-          return { stopReason: "stop", answers, usage: { input: 100, cost: { total: 0.000004 } } };
-        },
-      },
-    };
-    const event = { messageType: "user", prompt: "How do we deploy?", systemPromptOptions: { sections: {} } };
-    await handlers.get("before_agent_start")(event, ctx);
-    assert.match(event.systemPromptOptions.sections.long_term_memory, /staging cluster/);
-    assert.doesNotMatch(event.systemPromptOptions.sections.long_term_memory, /pnpm/);
-    assert.equal(calls, 1);
-    const cached = { messageType: "user", prompt: "deploy how do we?", systemPromptOptions: { sections: {} } };
-    await handlers.get("before_agent_start")(cached, ctx);
-    assert.match(cached.systemPromptOptions.sections.long_term_memory, /staging cluster/);
-    assert.equal(calls, 1, "normalized query and candidate hash should hit the local decision cache");
-
-    const broken = { ...ctx, modelRegistry: { ...ctx.modelRegistry, async classify() { throw new Error("provider down"); } } };
-    const fallback = { messageType: "user", prompt: "How do we deploy now?", systemPromptOptions: { sections: {} } };
-    await handlers.get("before_agent_start")(fallback, broken);
-    assert.match(fallback.systemPromptOptions.sections.long_term_memory, /staging cluster/);
-  } finally {
-    if (before === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = before;
     if (previous === undefined) delete process.env.PI_MEMORY_DIR; else process.env.PI_MEMORY_DIR = previous;
   }
 });

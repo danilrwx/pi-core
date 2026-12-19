@@ -1,7 +1,9 @@
-import { manager } from './lessons.ts';
+function manager(text: string) {
+  return /^(?:(?:нет|no)[,!: ]+)?(?:используй(?:те)?|у нас принято использовать|use) (pnpm|npm|yarn|bun)(?: (?:instead of|вместо) (?:npm|pnpm|bun|yarn))?[.!]?$/iu.exec(text)?.[1].toLowerCase();
+}
 
 // Only direct user statements have write authority. Never infer a topic from
-// assistant prose, a failed command, or the classifier's probability.
+// assistant prose or a failed command.
 const unsafe = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|https?:|@|(?:парол|секрет|токен|bearer|password|credential|api[-_ ]?key|token|secret|private key)/iu;
 const transient = /(?:в этот раз|на этот раз|на сей раз|сейчас|пока|сегодня|временно|разово|в этом черновике|сравнени[яе]|для примера|для эксперимента|для релиза \d|номер \d| only[.!]?$|only today|until |just this|quick comparison|this particular|только для|для этого|в этом (?:примере|запросе|mr|pr)|this (?:time|once|example|patch|task|change|pr\b|mr\b)|for now|today|temporar|experiment|one.off|just for)/iu;
 const remember = /^(?:запомни|remember)(?:[,:! ]+)(?:что |that )?/iu;

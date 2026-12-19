@@ -22,7 +22,7 @@ export function safeGrep(original: string, grouped: string, rg = false): boolean
 }
 
 // A success-shaped line can still carry evidence. These checks complement the
-// filter's status vocabulary; they never send matched text to the classifier.
+// filter's status vocabulary to protect significant lines from compaction.
 export const protectedLine = /error|warn|fail|unhealthy|not ready|unavailable|pending|crash|backoff|evicted|forbidden|degrad|restart|unresolved|cancel|timed out|invalid|unmerged|removed|deleted|rejected|blocked|rollback|✗|❌|panic|fatal|exception|denied|timeout|assert|traceback|skip|todo|flaky|retry|deprecated|vulnerab|conflict|unsafe|not ok|\b(?:err|bad|slow|critical|bail|summary|total|ignored|cancelled)\b|ошиб|предупреж|пропущ|сбой|✖|×/i;
 const location = /[a-zA-Z_./\\-]\d*:\d+:\d+\b|\.[\w+-]+:\d+\b|\.[\w+-]+\(\d+,\s*\d+\)/;
 const issue = /[#!]\d+\b|\b(?:[A-Z][A-Z0-9]+-\d+|[A-Z]{1,8}\d{3,}|[EW]\d+|E[A-Z_]{3,}|SIG[A-Z]+)\b/;
@@ -41,15 +41,9 @@ export function versions(line: string): string[] | null {
   return line.match(version);
 }
 
-export const lintFinding = /^([\w./@+-]+\.go:\d+(?::\d+)?): (.+ \([\w-]+\))$/;
-
-// Only repeated Go lint messages can lose their suffix. Compare exact ordered
-// evidence, including duplicate locations, after the approved groups are rendered.
+// Compare ordered evidence, including duplicate locations and diagnostic text.
 function evidence(line: string) {
-  if (protectedLine.test(line)) return line;
-  if (!significant(line)) return;
-  const lint = lintFinding.exec(line);
-  return lint && !significant(lint[2]) ? lint[1] : line;
+  if (protectedLine.test(line) || significant(line)) return line;
 }
 
 export function safeBash(original: readonly string[], output: string): boolean {

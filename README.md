@@ -109,7 +109,7 @@ Open `/usage` after a build. Local filter counters show **UTF-8 bytes removed**,
 ## Privacy and limits
 
 - **Exa:** Pi connects to `mcp.exa.ai` at startup. Search calls send their arguments to Exa. Disable the `exa` extension in `pi config` to opt out before starting a session.
-- **Filtering and memory:** neither needs a second model. Your chat model receives selected notes and tool results. If you previously enabled an optional classifier, check its settings: it may receive queries and note summaries. Do not store secrets in memory.
+- **Filtering and memory:** pi-core filters output and selects notes locally, without a second model. Recall matches words and explicit rules, so it can miss paraphrases. Your chat model receives the selected notes and tool results. Do not store secrets in memory.
 - **Side questions:** `/btw` sends a separate model request with the latest main-session context. It runs no tools.
 - **Shell access:** Bash runs with your permissions. A smaller tool list is not a sandbox. Keep changes in Git. Background jobs end when Pi exits.
 

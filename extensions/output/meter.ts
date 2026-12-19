@@ -1,11 +1,9 @@
 import { recordSavings, type Category } from '../lib/local-savings.ts';
-import { classifierStats } from '../lib/classifier-stats.ts';
 import { safeGrep } from './literals.ts';
 import { createHash } from 'node:crypto';
 import type { ToolResultEvent } from '@earendil-works/pi-coding-agent';
-import { featureConfig } from '../lib/classifier-config.ts';
 
-type Row = { session:string; calls:number; raw:number; sent:number; repeated:number; grouped:number; chars:number; removed:number; overlap:number; restored:number; preview:number };
+type Row = { session:string; calls:number; raw:number; sent:number; repeated:number; chars:number; removed:number; overlap:number; restored:number };
 const readers = new Set(['read','grep','find','ls']);
 const names = new Set([...readers,'bash','edit','write','codemode','background_job','output_read']);
 
@@ -25,17 +23,14 @@ export function outputMeter() {
     for (const row of rows.values()) {
       raw += row.raw; sent += row.sent; chars += row.chars; removed += row.removed;
     }
-    const jev = classifierStats().find(s => s.feature === 'output');
     const summary = [
       '\nToken Saver · session · UTF-8 bytes at filter (before → after)',
       'Total: ' + raw + ' → ' + sent + ' · reduced ' + (raw-sent) + ' (' + ((raw-sent)*100/raw).toFixed(1) + '%)',
       'Estimated text tokens (~4 chars/token): ' + Math.ceil(chars/4) + ' → ' + Math.ceil((chars-removed)/4),
       'Original pages: ' + (rows.get('output_read')?.restored ?? 0) + ' · provider usage: /usage · cache: /cache',
     ];
-    if (jev) summary.push('Jev output (process): ' + jev.calls + ' calls · ' + jev.errors + ' errors · cost ' + (jev.cost === undefined ? 'unknown' : '$' + jev.cost.toFixed(6)));
     for (const [name,r] of rows) summary.push(name + ' ×' + r.calls + ': ' + r.raw + ' → ' + r.sent +
-      (r.repeated ? ' · repeat (shadow) ' + r.repeated : '') + (r.overlap ? ' · line overlap (shadow) ' + r.overlap : '') +
-      (r.preview ? ' · preview −' + r.preview : '') + (r.grouped ? ' · grep preview −' + r.grouped : ''));
+      (r.repeated ? ' · repeat (shadow) ' + r.repeated : '') + (r.overlap ? ' · line overlap (shadow) ' + r.overlap : ''));
     return summary.join('\n');
   }
   // Hashes are local to one extension instance and one agent turn. Never use a
@@ -65,7 +60,7 @@ export function outputMeter() {
       sessions.set(session, rows = new Map());
     }
     const key = names.has(event.toolName) ? event.toolName : 'other';
-    const row = rows.get(key) ?? {session,calls:0,raw:0,sent:0,repeated:0,grouped:0,chars:0,removed:0,overlap:0,restored:0,preview:0};
+    const row = rows.get(key) ?? {session,calls:0,raw:0,sent:0,repeated:0,chars:0,removed:0,overlap:0,restored:0};
     rows.set(key,row);
     row.calls++;
     row.chars += event.content.reduce((n,p) => n + (p.type === 'text' ? p.text.length : 0), 0);
@@ -224,11 +219,7 @@ export function filterMatches(event:ToolResultEvent, row:Row | undefined) {
   if (!row) return;
   const output = groupMatches(event);
   if (!output) return;
-  const mode = featureConfig('output').mode;
-  if (mode === 'off') return;
   const before = event.content[0].type === 'text' ? event.content[0].text : '';
-  const delta = Buffer.byteLength(before) - Buffer.byteLength(output);
-  if (mode !== 'local' && (mode !== 'on' || !row.grouped)) { row.grouped += delta; return; }
   reduction(row,before,output,'Search');
   return {content:[{type:'text' as const,text:output}]};
 }
@@ -254,7 +245,7 @@ export function bashReturns() {
     const bash = completeBash(event);
     if (event.parentToolCallId !== undefined) {
       const command = event.input?.command;
-      if (bash && session && typeof command === 'string' && pending.size < 12 && featureConfig('output').mode !== 'off') {
+      if (bash && session && typeof command === 'string' && pending.size < 12) {
         pending.set(event.parentToolCallId,{session,id:event.toolCallId,command,bash});
       }
       return;

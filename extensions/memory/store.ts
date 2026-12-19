@@ -26,7 +26,7 @@ const MAX_TEXT = 20000;
 const MAX_DESCRIPTION = 240;
 const MAX_TAGS = 12;
 const MAX_TAG = 64;
-const INDEX = "MEMORY.md";
+export const INDEX = "MEMORY.md";
 
 export function memoryRoot(): string {
   return process.env.PI_MEMORY_DIR || join(homedir(), ".pi", "agent", "memory");
@@ -38,10 +38,6 @@ export function projectSlug(cwd: string): string {
 export function projectMemoryDir(cwd: string): string { return join(memoryRoot(), "projects", projectSlug(cwd)); }
 export function scopeDir(scope: MemoryScope, cwd: string): string {
   return scope === "global" ? join(memoryRoot(), "global") : projectMemoryDir(cwd);
-}
-export function claudeMemoryDir(cwd: string): string {
-  const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-  return join(config, "projects", projectSlug(cwd), "memory");
 }
 
 function clean(value: unknown, max: number, label: string): string {
@@ -132,7 +128,7 @@ function parseFrontmatter(raw: string, file: string, scope: MemoryScope): Memory
     ...(importedFrom ? { importedFrom } : {}),
   };
 }
-function serialize(memory: Memory, history?: PriorLesson[]): string {
+export function serialize(memory: Memory, history?: PriorLesson[]): string {
   const lines = [
     "---",
     `name: ${yamlString(memory.id)}`,
@@ -159,14 +155,14 @@ async function atomic(path: string, content: string): Promise<void> {
   await writeFile(temp, content, { mode: 0o600 });
   await rename(temp, path);
 }
-async function updateIndex(dir: string): Promise<void> {
+export async function updateIndex(dir: string): Promise<void> {
   const memories = await loadDir(dir, "project");
   const lines = memories
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
     .map((memory) => `- [${titleOf(memory).replace(/[[\]]/g, "")}](${memory.id}.md) — ${memory.description}`);
   await atomic(join(dir, INDEX), lines.length ? `${lines.join("\n")}\n` : "# Memory\n");
 }
-async function loadDir(dir: string, scope: MemoryScope): Promise<Memory[]> {
+export async function loadDir(dir: string, scope: MemoryScope): Promise<Memory[]> {
   let names: string[];
   try { names = await readdir(dir); } catch { return []; }
   const memories: Memory[] = [];
@@ -267,51 +263,10 @@ export async function clearScope(cwd: string, scope: MemoryScope, fromTool = fal
   return count;
 }
 
-/** Import memories written by Claude Code's memory tool, preserving its Markdown format. */
-export async function importClaude(cwd: string): Promise<number> {
-  const source = claudeMemoryDir(cwd);
-  let names: string[];
-  try { names = await readdir(source); } catch { return 0; }
-  const dir = scopeDir("project", cwd);
-  let changed = 0;
-  await withFileMutationQueue(join(dir, INDEX), async () => {
-    const existing = await loadDir(dir, "project");
-    for (const name of names) {
-      if (!name.endsWith(".md") || name === INDEX) continue;
-      let memory: Memory | undefined;
-      try { memory = parseFrontmatter(await readFile(join(source, name), "utf8"), name, "project"); } catch { continue; }
-      if (!memory || reservedLessonId(memory.id)) continue;
-      const sameId = existing.find((entry) => entry.id === memory.id);
-      if (sameId) {
-        const unchanged = sameId.text === memory.text && sameId.description === memory.description &&
-          sameId.trigger === memory.trigger && sameId.type === memory.type && sameId.tags.join("\0") === memory.tags.join("\0");
-        if (unchanged) continue;
-        const updated: Memory = {
-          ...sameId, trigger: memory.trigger, text: memory.text, description: memory.description, tags: memory.tags,
-          type: memory.type, updatedAt: memory.updatedAt, importedFrom: "claude",
-          ...(memory.originSessionId ? { originSessionId: memory.originSessionId } : {}),
-        };
-        await atomic(join(dir, `${updated.id}.md`), serialize(updated));
-        changed++;
-        continue;
-      }
-      const sameText = existing.find((entry) => entry.text.toLowerCase() === memory.text.toLowerCase() && entry.trigger?.toLowerCase() === memory.trigger?.toLowerCase());
-      if (sameText) continue;
-      if (existing.length >= MAX_MEMORIES) break;
-      const stored: Memory = { ...memory, importedFrom: "claude" };
-      await atomic(join(dir, `${stored.id}.md`), serialize(stored));
-      existing.push(stored);
-      changed++;
-    }
-    if (changed) await updateIndex(dir);
-  });
-  return changed;
-}
-
 // One atomic Markdown replacement per subject. History is never returned by loadAll,
-// the model's memory tool, search, indexing, classifier summaries or recall.
+// search, indexing or recall.
 type PriorLesson = { text: string; updatedAt: string };
-const reservedLessonId = (id: string) => /^lesson-[a-f0-9]{24}$/.test(id);
+export const reservedLessonId = (id: string) => /^lesson-[a-f0-9]{24}$/.test(id);
 function lessonId(topic: string) {
   const normalized = topic.trim().replace(/\s+/gu, ' ').normalize('NFC').toLowerCase();
   return 'lesson-' + createHash('sha256').update(normalized).digest('hex').slice(0, 24);

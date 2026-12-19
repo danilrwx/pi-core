@@ -13,15 +13,5 @@
       "node"
     ]
   },
-  "include": [
-    "extensions/background-jobs/*.ts",
-    "extensions/memory/*.ts",
-    "extensions/output/*.ts",
-    "extensions/solo/*.ts",
-    "extensions/workspace/*.ts",
-    "extensions/prefix/*.ts",
-    "extensions/question/*.ts",
-    "extensions/todo/*.ts",
-    "extensions/usage/*.ts"
-  ]
+  "include": ["extensions/**/*.ts", "scripts/memory.ts"]
 }

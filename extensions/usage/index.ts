@@ -4,19 +4,18 @@ import cacheGuard from "./cache.ts";
 import contextExtension from "./context.ts";
 import cacheWarming from "./warming.ts";
 import type { Tab } from "./view.ts";
+import type { HistoryPeriod } from "./data.ts";
 
-const views = {
-  cache: "Cache history", context: "Context breakdown", jev: "Jev calls",
-  session: "Current session", today: "Since midnight", week: "Since Monday", month: "Since the 1st", all: "All time",
-};
+const views = { session: "Current session", history: "Usage by period", cache: "Cache history", context: "Context breakdown" };
+const periods = { today: "Since midnight", week: "Since Monday", month: "Since the 1st", all: "All time" };
 
 export default function usage(pi: ExtensionAPI): void {
   const cache = cacheGuard(pi);
   contextExtension(pi);
   const warming = cacheWarming(pi);
-  const open = async (ctx: ExtensionCommandContext, tab: Tab) => {
+  const open = async (ctx: ExtensionCommandContext, tab: Tab, period?: HistoryPeriod) => {
     const { showUsage } = await import('./view.ts');
-    return showUsage(pi, ctx, tab, () => cache.report(ctx));
+    return showUsage(pi, ctx, tab, () => cache.report(ctx), period);
   };
   pi.registerCommand("cache", {
     description: "Cache history and warming",
@@ -38,13 +37,14 @@ export default function usage(pi: ExtensionAPI): void {
   });
   pi.registerCommand("usage", {
     description: "Token usage and costs",
-    getArgumentCompletions: prefix => completeArgs(prefix, Object.keys(views), {}, views),
+    getArgumentCompletions: prefix => completeArgs(prefix, Object.keys(views), { history: Object.keys(periods) }, { ...views, ...periods }),
     handler: async (args, ctx) => {
-      const view = args.trim();
-      if (!view) return open(ctx, "session");
-      if (!Object.hasOwn(views, view)) return ctx.ui.notify("Usage: /usage [" + Object.keys(views).join("|") + "]", "warning");
-      const key = view as keyof typeof views;
-      return open(ctx, key === "today" ? "day" : key);
+      const view = args.trim() || "session";
+      if (Object.hasOwn(views, view)) return open(ctx, view as Tab);
+      // Preserve direct period shortcuts without listing them as extra tabs.
+      const period = view.replace(/^history\s+/, "");
+      if (Object.hasOwn(periods, period)) return open(ctx, "history", period === "today" ? "day" : period as HistoryPeriod);
+      ctx.ui.notify("Usage: /usage [session|history [today|week|month|all]|cache|context]", "warning");
     },
   });
 }

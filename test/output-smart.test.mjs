@@ -13,29 +13,26 @@ async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(),'pi-smart-'));
   const env = process.env;
   process.env = {...env,PI_CODING_AGENT_DIR:dir};
-  const store = originalStore(), hooks = {}, notices = [];
+  const store = originalStore(), hooks = {};
   t.after(async () => {store.clear(); process.env = env; await rm(dir,{recursive:true,force:true});});
-  const mode = output => writeFile(join(dir,'classifier.json'),JSON.stringify({order:['demo'],features:{output}}));
-  await mode('local');
+  const mode = output => writeFile(join(dir,'pi-core.json'),JSON.stringify({output}));
+  await mode(true);
   filter({on(name,fn){hooks[name]=fn;},registerCommand(){}},store);
-  const ctx = {sessionManager:{getSessionId:()=>dir},ui:{notify:text=>notices.push(text)}};
+  const ctx = {sessionManager:{getSessionId:()=>dir},ui:{notify(){}}};
   const run = (command,output,changes={},exit=0) => hooks.tool_result({toolName:'bash',toolCallId:'id',isError:!!exit,
     input:{command},content:[{type:'text',text:output+(exit?'\n\nCommand exited with code 1':'')}],
     structuredContent:{output,truncated:false,exit_code:exit},...changes},ctx);
   const original = text => store.get(text.split('\n').at(-1).match(/^\[Original: \/output show ([a-f0-9-]{36}) /)[1],dir);
-  return {dir,mode,run,original,notices};
+  return {dir,mode,run,original};
 }
 
 test('direct tables honor mode and preserve structured data, nested results and originals',async t=>{
-  const {dir,mode,run,original,notices} = await setup(t);
+  const {dir,mode,run,original} = await setup(t);
   const raw = JSON.stringify({kind:'PodList',items:Array.from({length:100},(_,i)=>({metadata:{name:'pod-'+i,namespace:'prod'},status:{phase:'Running',ready:i!==80}}))});
   const command = 'cat pods.json';
-  await mode('off');
+  await mode(false);
   assert.equal(await run(command,raw),undefined);
-  await mode('shadow');
-  assert.equal(await run(command,raw),undefined);
-  assert.match(notices.at(-1),/Tables preview/);
-  await mode('local');
+  await mode(true);
   assert.equal(await run(command+' # raw',raw),undefined);
   assert.equal(await run(command,raw,{parentToolCallId:'x'}),undefined);
   assert.equal(await run(command,raw,{structuredContent:{output:raw,truncated:true,exit_code:0}}),undefined);
@@ -85,7 +82,7 @@ test('generated ranges require explicit opt-in; missed output counts only fixed 
 
 
 test('operations: pretty API results preserve literals, metadata, originals and mode gates', async t => {
-  const {dir,mode,run,original,notices} = await setup(t);
+  const {dir,mode,run,original} = await setup(t);
   const raw = JSON.stringify(Array.from({length:60},(_,i)=>({id:i,title:'keep  spaces and "quotes"',author:{name:'Alice'},state:i===24?'failed':'success'})),null,2);
   for (const command of ['glab api projects/123/jobs','glab mr list -F json','kubectl -n dev get pods -o json','kubectl get pods --output=json -A']) {
     const result = await run(command,raw);
@@ -98,10 +95,9 @@ test('operations: pretty API results preserve literals, metadata, originals and 
   }
   const cmd = 'glab mr view 25 --output json';
   const single = JSON.stringify({id:42,description:'a  b\\c',jobs:Array.from({length:65},(_,i)=>({id:i}))},null,2).replace('42','9007199254740993');
-  await mode('shadow');
+  await mode(false);
   assert.equal(await run(cmd,single),undefined);
-  assert.match(notices.at(-1),/JSON spacing preview/);
-  await mode('local');
+  await mode(true);
   const compact = (await run(cmd,single)).content[0].text;
   assert.match(compact,/9007199254740993/);
   assert.deepEqual(JSON.parse(compact.split('\n')[0]),JSON.parse(single));
@@ -158,9 +154,9 @@ test('mixed Bash tables retain adjacent diagnostics, metadata, originals and mod
   const command = 'cd src && kubectl get pods; glab mr list';
   const raw = ['before','NAME'.padEnd(24)+'STATUS'.padEnd(22)+'AGE',...Array.from({length:50},(_,i)=>
     ('pod-'+i).padEnd(24)+(i===24?'CrashLoopBackOff':'Running').padEnd(22)+'12h'),'ERROR after'].join('\n');
-  await mode('shadow');
+  await mode(false);
   assert.equal(await run(command,raw),undefined);
-  await mode('local');
+  await mode(true);
   for (const patch of [{parentToolCallId:'outer'},{structuredContent:{output:raw,truncated:true,exit_code:0}}]) assert.equal(await run(command,raw,patch),undefined);
   assert.equal(await run(command+' # raw',raw),undefined);
   const result = await run(command,raw);

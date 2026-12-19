@@ -18,7 +18,7 @@ test('Pi: output_read recovers only current Bash results without running another
     else process.env.PI_CODING_AGENT_DIR = previous;
     rmSync(cwd,{recursive:true,force:true});
   });
-  writeFileSync(join(cwd,'classifier.json'),JSON.stringify({order:['demo'],features:{output:'on'}}));
+  writeFileSync(join(cwd,'pi-core.json'),JSON.stringify({output:true}));
   const settingsManager = sdk.SettingsManager.inMemory({cacheWarming:'off'});
   const resourceLoader = new sdk.DefaultResourceLoader({cwd,agentDir:cwd,settingsManager,noExtensions:true,
     noSkills:true,noThemes:true,noContextFiles:true,noPromptTemplates:true,extensionFactories:[output]});
@@ -32,13 +32,9 @@ test('Pi: output_read recovers only current Bash results without running another
   await session.bindExtensions({mode:'print'});
   assert.ok(!session.getActiveToolNames().includes('output_read'));
   const runner = session.extensionRunner;
-  const registry = runner.createContext().modelRegistry;
-  t.mock.method(registry,'getModelsOfType',()=>[{provider:'demo',id:'jev-test'}]);
-  t.mock.method(registry,'getProviderAuthStatus',()=>({configured:true}));
-  const classify = t.mock.method(registry,'classify',async ()=>({stopReason:'stop',answers:{status:{type:'bool',probability:1}}}));
   const before = sessionManager.appendMessage({role:'user',content:'inspect',timestamp:Date.now()});
-  const text = Array.from({length:80},(_,i)=>`\tmodified:   private/test${i}.ts`).join('\n');
-  const event = {type:'tool_result',toolName:'bash',input:{command:'git status'},toolCallId:'first',isError:false,
+  const text = Array.from({length:80},(_,i)=>`Compiling test${i} v1.2.3`).join('\n');
+  const event = {type:'tool_result',toolName:'bash',input:{command:'cargo build'},toolCallId:'first',isError:false,
     content:[{type:'text',text}],structuredContent:{output:text,truncated:false,exit_code:0}};
   const result = await runner.emitToolResult(event);
   assert.match(result.content[0].text,/output_read/);
@@ -49,11 +45,10 @@ test('Pi: output_read recovers only current Bash results without running another
   await assert.rejects(read({}),/unavailable/);
   const entry = sessionManager.appendMessage(message('first',result.content));
   const history = structuredClone(sessionManager.buildSessionProjection().messages);
-  assert.equal(await read({start:33,limit:2}),'33: \tmodified:   private/test32.ts\n34: \tmodified:   private/test33.ts\n[Continue: start=35]');
-  assert.equal(await read({search:'test32.'}),'33: \tmodified:   private/test32.ts');
+  assert.equal(await read({start:33,limit:2}),'33: Compiling test32 v1.2.3\n34: Compiling test33 v1.2.3\n[Continue: start=35]');
+  assert.equal(await read({search:'test32 '}),'33: Compiling test32 v1.2.3');
   assert.equal(await read({search:'.*'}),'No matching lines.');
   assert.deepEqual(sessionManager.buildSessionProjection().messages,history);
-  assert.equal(classify.mock.callCount(),1);
   session.setActiveToolsByName(['output_read']);
   await assert.rejects(read({}),/unavailable/);
   session.setActiveToolsByName(['output_read','bash']);
@@ -123,8 +118,8 @@ test('verbose Go failures: collapse only silent passing pairs; recover from the 
     else process.env.PI_CODING_AGENT_DIR = previous;
     rmSync(cwd,{recursive:true,force:true});
   });
-  const configure = output => writeFileSync(join(cwd,'classifier.json'),JSON.stringify({order:['demo'],features:{output}}));
-  configure('local');
+  const configure = output => writeFileSync(join(cwd,'pi-core.json'),JSON.stringify({output}));
+  configure(true);
   const hooks = {}, messages = [];
   let reader;
   const store = originalStore();
@@ -164,5 +159,6 @@ test('verbose Go failures: collapse only silent passing pairs; recover from the 
     ...[{truncated:true},{exit_code:2},{output:'different'}].map(fields=>({structuredContent:{...event.structuredContent,...fields}}))]) {
     assert.equal(await run(change),undefined);
   }
-  for (const mode of ['shadow','off']) { configure(mode); assert.equal(await run(),undefined); }
+  configure(false);
+  assert.equal(await run(),undefined);
 });

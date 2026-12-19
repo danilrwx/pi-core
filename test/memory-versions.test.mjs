@@ -12,36 +12,30 @@ async function setup(t) {
   const env = process.env;
   process.env = {...env,PI_MEMORY_DIR:root,PI_CODING_AGENT_DIR:root};
   t.after(async()=>{ process.env=env; await rm(root,{recursive:true,force:true}); });
-  await writeFile(join(root,'classifier.json'),JSON.stringify({order:['demo'],features:{memory:'on'}}));
-  const requests=[], notices=[], branch=[];
-  const ctx={cwd:'/test',hasUI:true,sessionManager:{getBranch:()=>branch,getSessionId:()=>'session'},
-    ui:{notify(text){notices.push(text);},confirm:async()=>false},modelRegistry:{
-      getModelsOfType:()=>[{provider:'demo',id:'jev-test'}],getProviderAuthStatus:()=>({configured:true}),
-      async classify(_,request){requests.push(request);return {stopReason:'stop',answers:ctx.answers};},
-    }};
+  const notices=[];
+  const ctx={cwd:'/test',ui:{notify(text){notices.push(text);}},
+    get modelRegistry(){throw new Error('Memory must remain local');}};
   function session() {
     const hooks={};
     memory({registerCommand(_,c){hooks.command=c.handler;},on(name,fn){hooks[name]=fn;}});
     return {
-      bash:(command,isError=false)=>hooks.tool_result({toolName:"bash",input:{command},isError},ctx),
       async command(args){await hooks.command(args,ctx);return notices.at(-1);},
       async recall(prompt){const sections={};await hooks.before_agent_start({messageType:'user',prompt,systemPromptOptions:{sections}},ctx);return sections.long_term_memory;},
     };
   }
-  return {ctx,requests,branch,session,...session()};
+  return {ctx,cwd:ctx.cwd,session,...session()};
 }
 
 test('only the latest explicit version survives in recall, search, list and index',async t=>{
   const f=await setup(t);
-  assert.match(await f.command('lesson Package manager => Use npm.'),/active v1/);
-  assert.match(await f.command('lesson package manager => Use pnpm.'),/active v2/);
-  assert.match(await f.command('lesson package manager => Use pnpm.'),/Unchanged.*v2/);
+  await store.saveLesson(f.cwd,'Package manager','Use npm.');
+  await store.saveLesson(f.cwd,'package manager','Use pnpm.');
+  assert.ok((await store.saveLesson(f.cwd,'package manager','Use pnpm.')).duplicate);
   assert.match(await f.command('history PACKAGE MANAGER'),/v1 · superseded.*Use npm\.\nv2 · active.*Use pnpm\./);
   const next=f.session();
   const recalled=await next.recall('Which package manager should I use?');
   assert.match(recalled,/Use pnpm/);
   assert.doesNotMatch(recalled,/Use npm/);
-  assert.equal(f.requests.length,0);
   for (const command of ['list','search package manager']) {
     const text=await next.command(command);
     assert.match(text,/Use pnpm/);
@@ -60,31 +54,6 @@ test('only the latest explicit version survives in recall, search, list and inde
   assert.deepEqual(await store.lessonHistory('/test','package manager'),[]);
 });
 
-test('reviewed correction: separate thresholds, consent-bound merge, then explicit local save',async t=>{
-  const f=await setup(t);
-  await f.command('lesson Проверки Go => Первая версия.');
-  await f.command('lesson Проверки Go => Используй make check-go.');
-  const correction='Для проверки Go теперь используй make unit-fast вместо make check-go.';
-  f.branch.push({type:'message',message:{role:'user',content:correction}});
-  const id=(await f.command('lessons')).match(/[0-9a-f]{12}/)[0];
-  const merge=`lessons merge ${id} Проверки Go`;
-  await f.command(merge);
-  assert.equal(f.requests.length,0);
-  f.ctx.ui.confirm=async()=>true;
-  f.ctx.answers={merge:{type:'choice',choice:'supersede',confidence:0.91,probabilities:{supersede:0.93}}};
-  assert.match(await f.command(merge),/preview: supersede/);
-  assert.deepEqual(f.requests[0].state,{previous:'Используй make check-go.',correction});
-  f.ctx.answers.merge.confidence=0.1;
-  assert.match(await f.command(merge),/uncertain/);
-  f.ctx.answers={capture:{type:'bool',probability:0.8},worth:{type:'bool',probability:0.7}};
-  assert.match(await f.command('lessons jev '+id),/Consider saving/);
-  f.ctx.answers.capture.probability=0.79;
-  assert.match(await f.command('lessons jev '+id),/Insufficient/);
-  assert.equal((await store.lessonHistory('/test','Проверки Go')).length,2);
-  assert.match(await f.command(`lessons save ${id} Проверки Go`),/active v3/);
-  assert.equal(f.requests.length,4);
-});
-
 test('queued revisions retain history; externally modified metadata is not overwritten',async t=>{
   await setup(t);
   const saved=await Promise.all(['One','Two','Three'].map(value=>store.saveLesson('/test','API port',value)));
@@ -99,23 +68,65 @@ test('queued revisions retain history; externally modified metadata is not overw
 
 test('ordinary auto descriptions are not repeated and secrets are rejected for versions',async t=>{
   const f=await setup(t);
-  assert.match(await f.command('lesson test => password: abcdefghijklmnop'),/secret/);
-  await f.command('jev off');
+  assert.match(await f.command('rule test => password: abcdefghijklmnop'),/secret/);
   await f.command('add Check using vitest');
   assert.equal((await f.recall('vitest')).match(/Check using vitest/g).length,1);
 });
 
-test('package command evidence stays local to the recalled version and is not feedback',async t=>{
-  const f=await setup(t);
-  await f.command('lesson package manager => Use pnpm.');
-  await f.recall('Choose the package manager');
-  f.bash('pnpm test',true);
-  f.bash('npm test | tail');
-  assert.match(await f.command('stats'),/command: unknown/);
-  f.bash('yarn test');
-  const report=await f.command('stats');
-  assert.match(report,/expected pnpm · last successful package command: yarn/);
-  assert.match(report,/yes 0 · no 0/);
-  await f.command('lesson package manager => Use npm.');
-  assert.doesNotMatch(await f.command('stats'),/command: yarn/);
+test('conditional notes round-trip; the lesson is searchable but not a trigger', async t=>{
+  const f = await setup(t);
+  const rule = {trigger:'When deploying React widgets',text:'Private guidance for legacy mobile apps',
+    description:'Private title',tags:['private-tag']};
+  const saved = await store.addMemory(f.cwd,rule);
+  assert.equal(saved.duplicate,false);
+  assert.doesNotMatch(saved.memory.id,/private/);
+  assert.equal((await store.addMemory(f.cwd,rule)).duplicate,true);
+  assert.equal((await store.addMemory(f.cwd,{...rule,trigger:'When importing CSV files'})).duplicate,false);
+  const all = await store.loadAll(f.cwd);
+  assert.equal(all.length,2);
+  assert.equal(all.find(m=>m.trigger===rule.trigger).text,rule.text);
+  assert.equal(store.searchMemories(all,'private guidance').length,2);
+  assert.equal(await f.recall('legacy mobile apps'),undefined);
+  assert.match(await f.recall('deploying React widgets'),/Condition: When deploying React widgets; lesson \(private-tag\): Private guidance/);
+  assert.equal(await f.recall('deploying React'), undefined);
+});
+
+test('whole words, competing notes and unambiguous exact rules', async t=>{
+  const f = await setup(t);
+  await store.addMemory(f.cwd,{text:'Raven billing smoke test: A-19'});
+  assert.equal(await f.recall('bill'),undefined);
+  assert.match(await f.recall('Raven billing'),/A-19/);
+  await store.addMemory(f.cwd,{trigger:'amber queue escalation',text:'AQ-793'});
+  await store.addMemory(f.cwd,{text:'Other project: archive billing invoices'});
+  assert.match(await f.recall('What is the amber queue escalation code? From project notes. No tools.'),/AQ-793/);
+  await store.addMemory(f.cwd,{text:'Raven billing smoke test: B-12'});
+  const both = await f.recall('Raven billing');
+  assert.match(both,/A-19/);
+  assert.match(both,/B-12/);
+  assert.match(await f.recall('amber queue escalation'),/AQ-793/);
+  assert.equal(await f.recall('not amber queue escalation'),undefined);
+  await store.addMemory(f.cwd,{trigger:'amber queue escalation',text:'AQ-004'});
+  assert.equal(await f.recall('amber queue escalation'),undefined);
+});
+
+test('rules require the right phase and no strong competing note',async t=>{
+  const f = await setup(t);
+  await f.command('rule Before staging deploy => Read the runbook');
+  assert.match(await f.recall('Before staging deploy'), /runbook/);
+  for (const prompt of ['After staging deploy','staging deploy','Before staging. Deploy','Before staging deploy password=0123456789'])
+    assert.equal(await f.recall(prompt),undefined);
+  await f.command('add Staging deploy needs approval');
+  const result = await f.recall('Before staging deploy');
+  assert.match(result,/approval/);
+  assert.doesNotMatch(result,/runbook/);
+});
+
+test('bounded recall ranks across both scopes without recording votes or counters',async t=>{
+  const f = await setup(t);
+  for (let n=0;n<6;n++) await store.addMemory(f.cwd,{text:'Staging '+n+' '+ 'a'.repeat(1000),description:'Staging'});
+  await store.addMemory(f.cwd,{text:'Staging deploy',scope:'global'});
+  const result = await f.recall('Staging deploy');
+  assert.match(result.split('\n')[1],/global.*Staging deploy/);
+  assert.equal(result.split('\n').length,6);
+  assert.ok(result.length<=4000);
 });

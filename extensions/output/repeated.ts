@@ -27,7 +27,7 @@ function compact(before:string, after:string) {
   if (size <= 4096 && size * 2 <= Buffer.byteLength(after)) return patch;
 }
 
-export function repeatedReads(pi:ExtensionAPI, saved:(session:string,before:string,after:string) => void) {
+export function repeatedReads(pi:ExtensionAPI, saved:(session:string,before:string,after:string) => void, active:() => boolean) {
   // Keep only provenance, never a cached file. Pi's journal remains untouched.
   const live = new Map<string,Read>();
   let session:string | undefined;
@@ -37,6 +37,7 @@ export function repeatedReads(pi:ExtensionAPI, saved:(session:string,before:stri
   pi.on('message_start',event => { if (event.message.role === 'user') reset(); });
   pi.on('context_with_system',({messages},ctx) => {
     if (!session || session !== ctx.sessionManager?.getSessionId() || live.size < 2) return;
+    if (!active()) return reset();
     let user = messages.length - 1;
     while (user >= 0 && messages[user].role !== 'user') user--;
     if (user < 0) return;

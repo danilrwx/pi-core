@@ -10,10 +10,10 @@ const original = Array.from({length:200},(_,i) => `const value${i} = ${i};`).joi
 const modified = original.replace('value20 = 20','value20 = 99');
 const user = {role:'user',content:'inspect'};
 const text = m => m.content[0].text;
-function fixture() {
+function fixture(active = () => true) {
   const hooks = {}, savings = [], messages = [user];
   const ctx = {sessionManager:{getSessionId:() => 's'}};
-  const record = repeatedReads({on:(name,fn) => hooks[name] = fn},(...args) => savings.push(args));
+  const record = repeatedReads({on:(name,fn) => hooks[name] = fn},(...args) => savings.push(args),active);
   function read(value = original, input = {path:'file.js'}, extra = {}) {
     const id = 'id' + messages.length;
     const event = {toolName:'read',toolCallId:id,isError:false,input,content:[{type:'text',text:value}],structuredContent:value,...extra};
@@ -24,6 +24,17 @@ function fixture() {
   const render = (view = messages) => hooks.context_with_system({messages:view},ctx)?.messages ?? view;
   return {read,render,hooks,savings,messages,ctx};
 }
+
+test('disabling output before context construction leaves reads intact and clears prior eligibility', () => {
+  let enabled = true;
+  const f = fixture(() => enabled);
+  f.read(); f.read();
+  enabled = false;
+  assert.equal(f.render(),f.messages);
+  enabled = true;
+  assert.equal(f.render(),f.messages);
+  assert.deepEqual(f.savings,[]);
+});
 
 test('only the current request changes, and only once per fresh read; later changes preserve the prefix', () => {
   const f = fixture();
@@ -104,7 +115,7 @@ test('Pi SDK: local mode compresses only model context, not stored results or of
   const env = process.env;
   process.env = {...env,PI_CODING_AGENT_DIR:cwd};
   t.after(() => { process.env = env; rmSync(cwd,{recursive:true,force:true}); });
-  writeFileSync(join(cwd,'classifier.json'),JSON.stringify({order:['demo'],features:{output:'local'}}));
+  writeFileSync(join(cwd,'pi-core.json'),JSON.stringify({output:true}));
   writeFileSync(join(cwd,'file.js'),original);
   const {default:filter} = await jiti.import('../extensions/output/filter.ts');
   const views = [];

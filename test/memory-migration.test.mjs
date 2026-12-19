@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { migrationPreview } from '../extensions/memory/migration.ts';
+import { migrationPreview } from '../scripts/memory.ts';
 
 const secret = text => /PRIVATE|password\s*=|^sensitive lesson$/i.test(text);
 const note = (text, fields = {}) => Object.freeze({

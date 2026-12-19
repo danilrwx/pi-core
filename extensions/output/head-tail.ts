@@ -1,6 +1,6 @@
 import { recordSavings } from '../lib/local-savings.ts';
 import { sourceDump, sourcePreview } from './bash-preview.ts';
-import { featureConfig } from '../lib/classifier-config.ts';
+import { outputEnabled } from './settings.ts';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { stripVTControlCharacters } from 'node:util';
@@ -77,13 +77,12 @@ export default function bashHeadTail(pi: ExtensionAPI) {
     const part = event.content.find((entry) => entry.type === "text");
     if (!part || part.type !== "text" || part.text.includes("[first lines of output]")) return;
     try {
-      const mode = featureConfig('output').mode;
-      const enabled = mode !== 'off' && mode !== 'shadow';
+      const active = outputEnabled();
       const source = sourceDump(event.input?.command);
-      const scan = enabled && !source && Number.isSafeInteger(total) && Number.isSafeInteger(shown) && shown > 0;
+      const scan = active && !source && Number.isSafeInteger(total) && Number.isSafeInteger(shown) && shown > 0;
       const {head,middle} = await readPreview(path, HEAD_LINES, HEAD_BYTES, scan ? total - shown : 0);
       if (!head.trim()) return;
-      if (!event.isError && enabled && source) {
+      if (!event.isError && active && source) {
         // Pi already spooled the original. Replace its tail notice rather than
         // claiming the entire native tail is still visible.
         const marker = part.text.lastIndexOf('\n\n[Showing lines ');

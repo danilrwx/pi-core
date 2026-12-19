@@ -1,12 +1,11 @@
 import { localSavings, unfiltered } from '../lib/local-savings.ts';
 import { collectContext, contextText, renderContext } from "./context.ts";
-import { classifierStats } from "../lib/classifier-stats.ts";
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { frameLines } from "../lib/frame.ts";
 import {
-  USAGE_PERIODS, cacheRate, collectUsage, formatCost, formatMoney, formatTokens,
-  type ModelPrice, type Summary, type UsageData, type UsagePeriod,
+  HISTORY_PERIODS, cacheRate, collectUsage, formatCost, formatTokens,
+  type HistoryPeriod, type ModelPrice, type Summary, type UsageData, type UsagePeriod,
 } from "./data.ts";
 
 interface ThemeLike { fg(token: string, text: string): string; bold(text: string): string; bg?(token: string, text: string): string }
@@ -32,20 +31,32 @@ export function summaryFor(data: UsageData, period: UsagePeriod): Summary {
   }
 }
 
-const tabs = [...USAGE_PERIODS, { key: "jev", label: "jev" },
-  { key: "cache", label: "cache" }, { key: "context", label: "context" }] as const;
-export type Tab = typeof tabs[number]["key"];
+const tabs = [
+  { key: 'session', label: 'Session' }, { key: 'history', label: 'History' },
+  { key: 'cache', label: 'Cache' }, { key: 'context', label: 'Context' },
+] as const;
+export type Tab = typeof tabs[number]['key'];
+
+function strip(items: readonly {key:string; label:string}[], active:string, theme:ThemeLike) {
+  return items.map(({key,label}) => {
+    const text = ' ' + label + ' ';
+    if (key !== active) return theme.fg('muted',text);
+    return theme.bg ? theme.bg('selectedBg',theme.fg('text',text)) : theme.bold(text);
+  }).join(' ');
+}
 
 export function renderTabs(active: Tab, width: number, theme: ThemeLike): string {
-  const parts = tabs.map((period) => {
-    const text = ` ${period.label} `;
-    if (period.key === active) return theme.bg ? theme.bg("selectedBg", theme.fg("text", text)) : theme.bold(text);
-    return theme.fg("muted", text);
-  });
-  const strip = parts.join(width < 76 ? "" : " ");
-  if (visibleWidth(strip) <= width) return strip;
-  const compact = parts.map((part, i) => tabs[i].key === active ? part : theme.fg("muted", String(i + 1)));
-  return truncateToWidth(compact.join(" "), width, "…");
+  return truncateToWidth(strip(tabs,active,theme), width, '…');
+}
+
+function header(tab: Tab, period: HistoryPeriod, width: number, theme: ThemeLike) {
+  const lines = [renderTabs(tab,width,theme)];
+  if (tab === 'history') lines.push(strip(HISTORY_PERIODS,period,theme) + theme.fg('dim','  [ ] period'));
+  return [...lines, theme.fg('dim','─'.repeat(width))];
+}
+
+function hitRate(summary: Parameters<typeof cacheRate>[0], missing = 'unknown') {
+  return summary.input + summary.cacheRead + summary.cacheWrite > 0 ? Math.round(cacheRate(summary) * 100) + '%' : missing;
 }
 
 interface Column {
@@ -61,7 +72,7 @@ const COLUMNS: Column[] = [
   { title: "in", width: 7, right: true, value: (_summary, model) => formatTokens(model.input) },
   { title: "out", width: 6, right: true, value: (_summary, model) => formatTokens(model.output) },
   { title: "cached", width: 7, right: true, value: (_summary, model) => formatTokens(model.cacheRead) },
-  { title: "hit", width: 4, right: true, value: (_summary, model) => `${Math.round(cacheRate(model) * 100)}%` },
+  { title: "hit", width: 4, right: true, value: (_summary, model) => hitRate(model, "?") },
   { title: "msgs", width: 6, right: true, value: (_summary, model) => String(model.messages) },
 ];
 
@@ -100,17 +111,6 @@ export function renderPrices(prices: ModelPrice[], width: number): string[] {
   for (const { provider, model, rates } of prices) {
     lines.push(`  ${provider}/${model}`,
       `    in ${rate(rates?.input)} · out ${rate(rates?.output)} · cache read ${rate(rates?.cacheRead)} · write ${rate(rates?.cacheWrite)}`);
-  }
-  return lines.flatMap(line => wrapTextWithAnsi(line, width));
-}
-
-export function renderClassifiers(rows: ReturnType<typeof classifierStats>, width: number): string[] {
-  const lines = ["Jev · this process only"];
-  if (!rows.length) lines.push("No classifier calls recorded.");
-  for (const row of rows) {
-    lines.push(`${row.feature} · ${row.model}`,
-      `  ${row.calls} calls · ${row.errors} errors · ${row.applied} applied · avg ${row.avgMs} ms`,
-      `  ${row.savedChars} chars saved · cost ${formatMoney(row.cost)}`);
   }
   return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
@@ -162,10 +162,10 @@ function savingsLines(session:string) {
   ];
 }
 
-export function renderUsage(data: UsageData, width: number, theme: ThemeLike, active: UsagePeriod | "jev" = "session"): string[] {
+export function renderUsage(data: UsageData, width: number, theme: ThemeLike, active: UsagePeriod = 'session'): string[] {
   const w = Math.max(40, width);
-  const body = active === "jev" ? renderClassifiers(classifierStats(), w) : renderPeriod(data, w, theme, active);
-  return [renderTabs(active, w, theme), theme.fg("dim", "─".repeat(w)), ...body];
+  const heading = active === 'session' ? header('session','day',w,theme) : header('history',active,w,theme);
+  return [...heading, ...renderPeriod(data,w,theme,active)];
 }
 
 function renderPeriod(data: UsageData, w: number, theme: ThemeLike, active: UsagePeriod): string[] {
@@ -179,20 +179,20 @@ function renderPeriod(data: UsageData, w: number, theme: ThemeLike, active: Usag
     theme.fg("muted", " · out "), theme.fg("text", formatTokens(summary.output)),
     theme.fg("muted", " · cached "), theme.fg("text", formatTokens(summary.cacheRead)),
     theme.fg("muted", " · write "), theme.fg("text", formatTokens(summary.cacheWrite)),
-    theme.fg("muted", " · hit "), theme.fg("accent", `${Math.round(cacheRate(summary) * 100)}%`),
+    theme.fg("muted", " · hit "), theme.fg("accent", hitRate(summary)),
   ].join(""));
 
   if (active === "session") {
     if (data.context && data.context.contextWindow > 0) {
       const ratio = data.context.tokens / data.context.contextWindow;
       lines.push(`${theme.fg("muted", "context")} ${bar(theme, ratio)} ${padLeft(`${Math.round(ratio * 100)}%`, 4)} ${theme.fg("dim", `${formatTokens(data.context.tokens)} / ${formatTokens(data.context.contextWindow)}`)}`);
-    } else {
-      lines.push(`${theme.fg("muted", "cache")}   ${bar(theme, cacheRate(summary))} ${padLeft(`${Math.round(cacheRate(summary) * 100)}%`, 4)}`);
+    } else if (prompt > 0) {
+      lines.push(`${theme.fg("muted", "cache")}   ${bar(theme, cacheRate(summary))} ${padLeft(hitRate(summary), 4)}`);
     }
   } else {
     const since = {
       day: "since midnight", week: "since Monday", month: "since the 1st", all: "everything on this machine",
-    }[active as Exclude<UsagePeriod, "session">];
+    }[active];
     lines.push(theme.fg("dim", since));
   }
 
@@ -208,24 +208,23 @@ const plainTheme: ThemeLike = { fg: (_token, text) => text, bold: (text) => text
 
 /** Text mode (`ctx.hasUI === false`): every period, compact. */
 function usageText(data: UsageData): string {
-  const sections = USAGE_PERIODS.map((period) => {
+  const sections = [{key:"session" as const, label:"Session"}, ...HISTORY_PERIODS].map((period) => {
     const summary = summaryFor(data, period.key);
     const prompt = summary.input + summary.cacheRead + summary.cacheWrite;
-    return `${period.label}: ${formatCost(summary)} · ${summary.messages} messages · ${formatTokens(prompt + summary.output)} tokens · hit ${Math.round(cacheRate(summary) * 100)}%`;
+    return `${period.label}: ${formatCost(summary)} · ${summary.messages} messages · ${formatTokens(prompt + summary.output)} tokens · hit ${hitRate(summary)}`;
   });
-  const table = renderUsage(data, 80, plainTheme, "all").join("\n");
-  return ["Usage", ...sections, ...economicsLines(data, 100), ...savingsLines(data.currentSessionId), "", table, "", ...renderPrices(data.prices ?? [], 100), "", ...renderClassifiers(classifierStats(), 100)].join("\n");
+  const table = renderPeriod(data, 80, plainTheme, "all").join("\n");
+  return ["Usage", ...sections, ...economicsLines(data, 100), ...savingsLines(data.currentSessionId), "", table, "", ...renderPrices(data.prices ?? [], 100)].join("\n");
 }
 
-export async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, start: Tab, report: () => string) {
+export async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, start: Tab, report: () => string, period: HistoryPeriod = "day") {
   if (!ctx.hasUI) {
     if (start === "cache") return ctx.ui.notify(report(), "info");
     let content: string;
     switch (start) {
       case "context": content = contextText(await collectContext(pi, ctx)); break;
-      case "jev": content = renderClassifiers(classifierStats(), 100).join("\n"); break;
       case "session": content = usageText(await collectUsage(ctx)); break;
-      default: content = renderPeriod(await collectUsage(ctx), 100, plainTheme, start).join("\n");
+      default: content = renderPeriod(await collectUsage(ctx), 100, plainTheme, period).join("\n");
     }
     pi.sendMessage({ customType: start === "context" ? "context" : "usage", content, display: true }, { triggerTurn: false });
     return;
@@ -241,9 +240,8 @@ export async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, 
       return (width, theme) => renderContext(data, width, theme);
     }
     if (tab === "cache") return width => report().split("\n").flatMap(line => wrapTextWithAnsi(line, width));
-    if (tab === "jev") return width => renderClassifiers(classifierStats(), width);
     const data = await (usage ??= collectUsage(ctx));
-    return (width, theme) => renderPeriod(data, width, theme, tab);
+    return (width, theme) => renderPeriod(data, width, theme, tab === "history" ? period : "session");
   }
   let render = await load(start);
   await ctx.ui.custom<void>((tui, theme, _keys, done) => {
@@ -271,18 +269,26 @@ export async function showUsage(pi: ExtensionAPI, ctx: ExtensionCommandContext, 
           body = render(inner, theme);
           width = currentWidth;
         }
-        const maxBody = Math.max(1, Math.floor((tui.terminal?.rows ?? 40) * 0.8) - 6);
+        const heading = header(tab,period,inner,theme);
+        const maxBody = Math.max(1, Math.floor((tui.terminal?.rows ?? 40) * 0.8) - 4 - heading.length);
         offset = Math.min(offset, Math.max(0, body.length - maxBody));
         return frameLines({
           theme, title: `usage · ${tabs[index].label}`, width: currentWidth,
-          body: [renderTabs(tab, inner, theme), theme.fg("dim", "─".repeat(inner)), ...body.slice(offset, offset + maxBody)],
-          footer: [theme.fg("dim", `←/→ or tab · 1-${tabs.length} jump · ↑/↓ scroll · Esc close`)],
+          body: [...heading, ...body.slice(offset, offset + maxBody)],
+          footer: [theme.fg("dim", `←/→ Tab · 1-${tabs.length} jump · ↑/↓ scroll · Esc close`)],
         });
       },
       handleInput(input: string) {
         const step = matchesKey(input, "right") || matchesKey(input, "tab") || input === "l" ? 1
           : matchesKey(input, "left") || matchesKey(input, "shift+tab") || input === "h" ? -1 : 0;
-        if (matchesKey(input, "up") || matchesKey(input, "down")) {
+        if (tabs[index].key === 'history' && (input === '[' || input === ']')) {
+          const i = HISTORY_PERIODS.findIndex(item => item.key === period);
+          const count = HISTORY_PERIODS.length;
+          period = HISTORY_PERIODS[(i + (input === ']' ? 1 : -1) + count) % count].key;
+          offset = 0;
+          width = -1;
+          tui.requestRender();
+        } else if (matchesKey(input, "up") || matchesKey(input, "down")) {
           offset = Math.max(0, offset + (matchesKey(input, "up") ? -1 : 1));
           tui.requestRender();
         } else if (step) void select((index + step + tabs.length) % tabs.length);
