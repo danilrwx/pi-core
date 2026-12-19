@@ -2,22 +2,47 @@
 
 [![pi-core — Less context. More coding. A compact test log keeps the summary and collapses 98 passing results.](docs/pi-core.svg)](#how-it-works)
 
-**Start with Bash. Find other tools when you need them.** `pi-core` gives the [Pi coding agent](https://github.com/earendil-works/pi) a smaller interactive tool set, shorter command output, project memory and background jobs. One agent does the work. The local filters need no second model.
+**One Pi agent. Bash to start. More tools on demand.** [Pi](https://github.com/earendil-works/pi) can inspect a repository, edit files and run tests through Bash. pi-core shortens repetitive results, keeps the originals available and remembers project conventions. Filtering and recall run locally.
 
-[Install](#install) · [Try it](#try-it) · [Benchmarks](#benchmarks) · [Commands](docs/reference.md#commands) · [Privacy](#privacy-and-limits)
+[Install](#install) · [How it works](#how-it-works) · [Try it](#try-it) · [Benchmarks](#benchmarks) · [Reference](docs/reference.md) · [Privacy](#privacy-and-limits)
 
 ## Install
+
+Requires **Pi 1.10.0+** and **Node.js 22.19+**. Background jobs require Unix.
+
+> [!IMPORTANT]
+> The bundled Exa integration connects to `mcp.exa.ai` at startup. To skip that connection, disable `exa` in `pi config` after installing the package and before starting Pi.
 
 ```sh
 pi install git:github.com/danilrwx/pi-core.git
 pi
 ```
 
-Open `/context` in a **new interactive session**. With stock settings, `solo` selects `bash` and `tool_search` instead of loading separate read, edit and write tools. Tool Search can load MCP tools and background jobs as needed. Other extensions can add tools.
+Open `/context` in a **new interactive session**. With stock settings, expect `bash` and, when available, `tool_search`. Other extensions can add tools. Use `/mcp` to check connected servers.
 
-Want native file tools for one session, for example to inspect images? Run `pi --tools read,bash,edit,write,tool_search`. An explicit `defaultTools` setting takes precedence too. No settings files are rewritten. [Startup options](docs/reference.md#startup-tools)
+<details>
+<summary>Need native file tools or image input?</summary>
 
-Requires **Pi 1.10.0+** and **Node.js 22.19+**. Background jobs require Unix. The bundled [Exa integration](#privacy-and-limits) connects to a remote search server at startup.
+Start one session with Pi’s file tools and Tool Search:
+
+```sh
+pi --tools read,bash,edit,write,tool_search
+```
+
+The native `read` tool can open images for a vision-capable model. To keep your own tool list, set `defaultTools`. To restore Pi’s startup selection, disable `solo` in `pi config` and start a new session. pi-core does not rewrite your tool settings.
+
+[Startup options and CodeMode](docs/reference.md#startup-tools)
+
+</details>
+
+## How it works
+
+![Pi and your chat model use Bash and Tool Search, reversible filters, local project memory and background jobs.](docs/architecture.svg)
+
+- **[Tools](docs/reference.md#startup-tools)** — Tool Search loads deferred tools such as `background_job` and Exa web search when the agent needs them. You can use `/jobs` without loading a tool.
+- **[Context](docs/reference.md#output-filtering)** — A large `cat` result can become a file preview. Repeated test lines can become a count. Add ` # raw` to a Bash command to bypass filtering.
+- **[Project memory](docs/reference.md#memory-and-retrieval)** — A correction like “No, use pnpm instead of npm” can become a Markdown note. Pi recalls matching notes in later sessions.
+- **[Workflow](docs/reference.md#commands)** — Run tests in the background while the agent investigates. Pi reports when the job exits. Ask a side question without adding the exchange to the main conversation.
 
 ## Try it
 
@@ -55,33 +80,34 @@ In a controlled comparison, pi-core with **Bash only** used **41.0% fewer total 
 
 [Per-model results and methodology](docs/tool-profiles.md) · [All 336 runs (CSV)](docs/tool-profiles.csv) · [Earlier benchmark](docs/benchmarks.md)
 
-## How it works
+## Recover shortened output
 
-![One Pi agent uses local context filters, project memory and workflow tools.](docs/architecture.svg)
+When a result includes **`/output show <id>`**, use that command to inspect the original. The agent can also retrieve a line range with `output_read` when available. Neither action reruns the command. Pi keeps up to **12 originals for 30 minutes** in memory, not a permanent archive.
 
-| What the agent sees | What pi-core does |
+| Goal | Example |
 |---|---|
-| Long test runs | Summarizes passing Go tests and keeps failures visible. |
-| Search results and repetitive logs | Groups repeated paths and records. Add ` # raw` to a Bash command to skip filtering. |
-| Large JSON responses | Shows repeated fields once when a table can preserve the values. |
-| Generated patches | `git diff # ranges` groups numbered files after an exact reconstruction check. Plain `git diff` skips this step. |
-| A familiar project | Recalls relevant Markdown notes. A correction like `No, use pnpm instead of npm.` can become a project preference. |
+| Inspect filtering and local byte counts | `/output status` |
+| Bypass filtering for one command | `git status --short # raw` |
+| Group numbered files in a generated patch | `git diff # ranges` |
+| Disable filtering or turn it back on | `/output off` · `/output on` |
 
-**Need the original?** Pi keeps up to 12 original shell results in memory for up to 30 minutes. Use `/output show <id>` or let the agent retrieve the result with `output_read` when available. [Filter rules and recovery](docs/reference.md#output-filtering)
-
-The coding prompt borrows a rule from [Ponytail](https://github.com/DietrichGebert/ponytail): make the smallest complete change. Check callers, reuse existing code and keep validation, error handling and tests.
+[Supported commands, checks and recovery limits](docs/reference.md#output-filtering)
 
 ## Measure your own session
 
-![Example /usage panel with synthetic counts for reads, tests and Git status.](docs/usage.svg)
+![Example /usage panel with synthetic counts for searches, tests and Git status.](docs/usage.svg)
 
 Open `/usage` after a build. Local filter counters show **UTF-8 bytes removed**, not tokens or money saved. `/cache` separates new input, cache reads and cache writes. It also shows changes to the request prefix that may affect cache reuse.
 
 ## Privacy and limits
 
 - **Exa:** Pi connects to `mcp.exa.ai` at startup. Search calls send their arguments to Exa. Disable the `exa` extension in `pi config` to opt out before starting a session.
-- **Filtering and memory:** local by default. Your chat model still receives the conversation, including selected notes and tool results. Existing classifier settings in versions with optional classification can send queries and note summaries to a separate provider. Do not store secrets in memory.
+- **Filtering and memory:** neither needs a second model. Your chat model receives selected notes and tool results. If you previously enabled an optional classifier, check its settings: it may receive queries and note summaries. Do not store secrets in memory.
 - **Side questions:** `/btw` sends a separate model request with the latest main-session context. It runs no tools.
 - **Shell access:** Bash runs with your permissions. A smaller tool list is not a sandbox. Keep changes in Git. Background jobs end when Pi exits.
+
+---
+
+The coding prompt borrows a rule from [Ponytail](https://github.com/DietrichGebert/ponytail): make the smallest complete change.
 
 [Reference](docs/reference.md) · [Local development](docs/reference.md#local-checkout) · [Testing](docs/reference.md#testing) · [Third-party code and licenses](THIRD_PARTY.md)

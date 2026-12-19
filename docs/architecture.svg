@@ -1,25 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="326" viewBox="0 0 1080 326" role="img" aria-labelledby="title desc">
-  <title id="title">One agent, three groups of extensions</title>
-  <desc id="desc">The same agent uses local context filters, project memory and workflow tools.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="346" viewBox="0 0 1080 346" role="img" aria-labelledby="title desc">
+  <title id="title">One Pi agent, four groups of features</title>
+  <desc id="desc">Pi starts with Bash and tool discovery. Local filters shorten output, Markdown notes provide project context, and background jobs report completion.</desc>
   <defs>
-    <linearGradient id="bg" x2="1" y2="0.35"><stop stop-color="#0a1220"/><stop offset="1" stop-color="#102c36"/></linearGradient>
+    <linearGradient id="bg" x2="1" y2=".35"><stop stop-color="#0a1220"/><stop offset="1" stop-color="#102c36"/></linearGradient>
   </defs>
-  <rect width="1080" height="326" rx="20" fill="url(#bg)"/>
-  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" fill="#e6f4fb">
-    <rect x="319" y="27" width="442" height="61" rx="13" fill="#164346"/>
-    <text x="540" y="67" font-size="26" fill="#5eead4" text-anchor="middle">Pi + your chat model</text>
-    <path d="M540 88v61M194 149v-30h692v30" stroke="#5d9fa9" stroke-width="3" fill="none"/>
-    <rect x="38" y="149" width="312" height="147" rx="14" fill="#080f1c"/>
-    <text x="194" y="192" font-size="25" fill="#5eead4" text-anchor="middle">Context</text>
-    <text x="194" y="234" font-size="21" fill="#e6f4fb" text-anchor="middle">File previews</text>
-    <text x="194" y="268" font-size="21" fill="#a5c5d6" text-anchor="middle">Log filters</text>
-    <rect x="384" y="149" width="312" height="147" rx="14" fill="#080f1c"/>
-    <text x="540" y="192" font-size="25" fill="#5eead4" text-anchor="middle">Project memory</text>
-    <text x="540" y="234" font-size="21" fill="#e6f4fb" text-anchor="middle">Saved preferences</text>
-    <text x="540" y="268" font-size="21" fill="#a5c5d6" text-anchor="middle">Relevant notes</text>
-    <rect x="730" y="149" width="312" height="147" rx="14" fill="#080f1c"/>
-    <text x="886" y="192" font-size="25" fill="#5eead4" text-anchor="middle">Workflow</text>
-    <text x="886" y="234" font-size="21" fill="#e6f4fb" text-anchor="middle">Background jobs</text>
-    <text x="886" y="268" font-size="21" fill="#a5c5d6" text-anchor="middle">Exit notifications</text>
+  <rect width="1080" height="346" rx="20" fill="url(#bg)"/>
+  <path d="M540 88v27M147 141v-26h786v26M409 115v26M671 115v26" stroke="#5d9fa9" stroke-width="3" fill="none"/>
+  <rect x="335" y="26" width="410" height="62" rx="14" fill="#164346"/>
+  <g fill="#080f1c">
+    <rect x="24" y="141" width="246" height="181" rx="14"/>
+    <rect x="286" y="141" width="246" height="181" rx="14"/>
+    <rect x="548" y="141" width="246" height="181" rx="14"/>
+    <rect x="810" y="141" width="246" height="181" rx="14"/>
+  </g>
+  <g font-family="DejaVu Sans, sans-serif" text-anchor="middle" fill="#5eead4" font-size="23">
+    <text x="540" y="66" font-size="26" font-weight="bold">Pi + your chat model</text>
+    <text x="147" y="182">Tools</text><text x="409" y="182">Context</text>
+    <text x="671" y="182">Project memory</text><text x="933" y="182">Workflow</text>
+    <g fill="#d5e4ed" font-size="19">
+      <text x="147" y="222">Bash</text><text x="147" y="256">Tool Search</text><text x="147" y="290">MCP integration</text>
+      <text x="409" y="222">File previews</text><text x="409" y="256">Log filters</text><text x="409" y="290">Output recovery</text>
+      <text x="671" y="222">Saved preferences</text><text x="671" y="256">Relevant notes</text><text x="671" y="290">Local Markdown</text>
+      <text x="933" y="222">Background jobs</text><text x="933" y="256">Notifications</text><text x="933" y="290">Side questions</text>
+    </g>
   </g>
 </svg>

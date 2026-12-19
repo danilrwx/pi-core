@@ -1,10 +1,14 @@
 # pi-core reference
 
-[Home](../README.md) · [Benchmarks](benchmarks.md) · [Extensions](#what-is-inside) · [Commands](#commands) · [Jev](#configuration) · [Environment](#environment) · [Development](#local-checkout)
+[Home](../README.md) · [Benchmarks](tool-profiles.md) · [Extensions](#what-is-inside) · [Commands](#commands) · [Configuration](#configuration) · [Environment](#environment) · [Development](#local-checkout)
 
 ## What is inside
 
-### Workflow
+![One agent with on-demand tools, context filters, local memory and workflow helpers.](architecture.svg)
+
+The package loads eight extensions. Start with `/context` to see active tools, `/mcp` to inspect servers and `/output status` to check filtering.
+
+### Tools and workflow
 
 | Extension | What it does |
 |---|---|
@@ -13,7 +17,7 @@
 | [`exa`](../extensions/exa) | Registers Exa web search with the built-in MCP client. Pi connects at startup and exposes the tool through `tool_search`. Inspect it with `/mcp`. An `exa` entry in `mcp.json` takes precedence. |
 | [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, Jev, cache and context (keys 1–8). `/context` and `/cache` open their tabs directly. `/cache warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](../extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
-| [`solo`](../extensions/solo) | Keeps `task`, `delegate` and `orchestrate` disabled in interactive sessions, including nested calls. Does not replace the editor or change SDK sessions. |
+| [`solo`](../extensions/solo) | Selects Bash and Tool Search with stock interactive settings. Keeps `task`, `delegate` and `orchestrate` disabled in interactive sessions, including nested calls. Does not replace the editor or change SDK sessions. |
 
 ### Context and recovery
 
@@ -114,6 +118,8 @@ The [Jev benchmarks](../benchmarks/jev/) load only when requested. `/jev benchma
 - `/jev benchmark prompts [PROVIDER [FIRST]]` compares the original routing question, Russian wording and the same Russian options in a different order. It also checks five difficulty levels and compares two blocker prompts. These are frozen experiments, not live routing policy. The 200 task hints and 60 blocker hints are synthetic. The first configured Jev model is used unless overridden. Confirmation allows up to 260 requests without retries or fallback. `FIRST` is a one-based start index. If a call times out, skip its index rather than retrying it. External benchmark calls have a timeout of at least 15 seconds. Only complete responses are scored. A missing provider charge is not a zero cost.
 
 ### Reading large files
+
+With the default Bash profile, use `rg -n` to locate a symbol and `sed -n '40,80p' file.ts` to inspect the relevant lines. Large source dumps from `cat` can become previews. The native `read` rules below apply only when that tool is enabled.
 
 With Bash alone or with the standard editing tools, Pi-core shortens the default Pi prompt. In CodeMode Only, Responses requests also use shorter built-in descriptions and TypeScript declarations without parameter comments. Rules for hidden tools appear once, alongside their declarations. On Responses, it also shortens the stock descriptions of `codemode` and `tool_search` when present, without changing their grammar, parameters or availability. For simple outputs the prompt asks the model to validate the content before writing instead of rereading it just to confirm the write. Pi still runs each read. In hybrid mode, the model can choose between CodeMode and direct tools. Pi-core adds no preference for CodeMode. Custom prompts, project instructions, skills, memory and extension rules remain in place.
 
@@ -236,8 +242,12 @@ The default manifest loads eight extensions. See [startup tools](#startup-tools)
 pi-core/
 ├── benchmarks/jev/          synthetic classifier checks
 ├── extensions/
+│   ├── solo/                interactive tool selection and compact prompts
+│   ├── exa/                 deferred web search via MCP
+│   ├── output/              local filters and original results
 │   ├── background-jobs/     background commands and exit notifications
-│   ├── workspace/           stale-read checks, snapshots and rewind
+│   ├── btw/                 side questions
+│   ├── notify/              terminal notifications
 │   ├── memory/              Claude-format memory and Jev recall
 │   ├── usage/               local /usage panel
 │   └── ...                  one directory per feature

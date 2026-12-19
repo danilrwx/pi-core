@@ -1,4 +1,7 @@
-# How much context did pi-core save?
+# Archive: local filters vs. hybrid classification
+
+> [!NOTE]
+> This experiment used an earlier development snapshot. The current package uses local filtering and recall. See the [336-session tool comparison](tool-profiles.md) for the latest results.
 
 [Home](../README.md) · [Session data (CSV)](benchmarks.csv) · [Filter behavior](reference.md#output-filtering)
 

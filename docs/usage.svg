@@ -11,7 +11,7 @@
     <path d="M42 70H1038" stroke="#345363"/>
     <text x="42" y="107" font-size="23" fill="#e6f4fb" text-anchor="start">Local filters · session in this process</text>
     <text x="42" y="142" font-size="23" fill="#5eead4" text-anchor="start">24320 UTF-8 bytes removed</text>
-    <text x="70" y="175" font-size="21" fill="#a5c5d6" text-anchor="start">Read ×2: 16400 B</text>
+    <text x="70" y="175" font-size="21" fill="#a5c5d6" text-anchor="start">Search ×2: 16400 B</text>
     <text x="70" y="206" font-size="21" fill="#a5c5d6" text-anchor="start">Tests ×1: 6120 B</text>
     <text x="70" y="237" font-size="21" fill="#a5c5d6" text-anchor="start">Git status ×1: 1800 B</text>
   </g>
