@@ -14,7 +14,7 @@ pi install git:github.com/danilrwx/pi-core.git
 
 Run `/reload` in Pi. Open `/context` to check your tools and skills.
 
-Requires Pi **1.10.0+** and Node.js **22.19+**. Background jobs need Unix. Install `golangci-lint` if you want automatic Go checks.
+Requires Pi **1.10.0+** and Node.js **22.19+**. Background jobs need Unix.
 
 ## Benchmarks
 
@@ -132,7 +132,7 @@ For example, a Node.js test run returned 7,179 characters of JSON. The preview u
 
 **Need the original?** Use `/output show <id>`. Pi keeps up to 12 originals of shortened shell results in memory for up to 30 minutes. When available, `output_read` lets the model search an original without repeating the command.
 
-[All 12 extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/) · [Filter rules and recovery](docs/reference.md#output-filtering)
+[All 11 extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/) · [Filter rules and recovery](docs/reference.md#output-filtering)
 
 ## Measure your own session
 

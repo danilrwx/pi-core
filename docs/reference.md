@@ -14,6 +14,7 @@
 | [`question`](../extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. |
 | [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, Jev, cache and context (keys 1–8). `/context` and `/cache` open their tabs directly. `/cache warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](../extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
+| [`solo`](../extensions/solo) | Keeps `task`, `delegate` and `orchestrate` disabled in interactive sessions, including nested calls. Does not replace the editor or change SDK sessions. |
 
 ### Context and recovery
 
@@ -23,13 +24,6 @@
 | [`classifier`](../extensions/classifier) | Select Jev providers, preview decisions and compare models. |
 | [`memory`](../extensions/memory) | Claude-compatible Markdown memory with `MEMORY.md` index, project/global scopes, Claude import, secret-aware auto-memory, and optional Jev classifier recall. |
 | [`workspace`](../extensions/workspace) | Checks read fingerprints before edits. File-level snapshots before `edit`/`write`; gzip blobs, safety checkpoint before restore, `/checkpoints` and `/rewind` with restore confirmation. |
-
-### Linting and tools
-
-| Extension | What it does |
-|---|---|
-| [`golangci-lint`](../extensions/golangci-lint) | Runs `golangci-lint run --fix=false` only for packages containing files the agent actually changed — never the whole module. |
-| [`solo`](../extensions/solo) | Keeps `task`, `delegate` and `orchestrate` disabled in interactive sessions, including nested calls. Does not replace the editor or change SDK sessions. |
 
 ---
 
@@ -57,7 +51,6 @@
 | `/usage [session \| today \| week \| month \| all \| jev \| cache \| context]` | usage | Switch tabs with `1`–`8` or the arrow keys. |
 | `/guards [status \| on \| off]` | workspace | Enable or disable stale-read protection. |
 | `/notify [on \| off \| status]` | notify | Terminal notifications. |
-| `/lint [status \| on \| off] [project \| global]` | golangci-lint | Manage the lint hook. |
 | `/context` | usage | Open tab 8: context, active tools and skills. |
 
 ### Shortcuts
@@ -131,7 +124,7 @@ In `local`, `auto` or `on`, an unbounded top-level `read` of supported source, d
 
 When a direct, unpaged `read` repeats within one user turn, Pi still reads the file. If the preceding full result for that path remains visible, Pi can send an unchanged notice or one small diff. Both reads must have at least 2,000 bytes. Use `offset=1` to request the native result. Previews, skills, documentation and nested reads bypass this rule. Pi keeps the full results in the session journal. A new turn or compaction resets eligibility. The session tab in `/usage` counts each reduction once, not once per request.
 
-Find an exact declaration first (for example, `rg -n -A 9 '^func QuotaRemaining\(' quota.go`), then use `read` with an offset and limit. For Go references, run `gopls references file.go:line:column` if installed. Pi-core no longer starts language servers. The independent Go lint hook remains available.
+Find an exact declaration first (for example, `rg -n -A 9 '^func QuotaRemaining\(' quota.go`), then use `read` with an offset and limit. For Go references, run `gopls references file.go:line:column` if installed. Pi-core no longer starts language servers.
 
 ### Output filtering
 
@@ -234,9 +227,9 @@ npm ci --ignore-scripts
 pi install "$PWD"
 ```
 
-The default manifest loads 12 extensions. On Unix with stock Pi settings, the initial tools are `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`. Other packages and `defaultTools` can change this set. Memory and checkpoint management use commands rather than model tools.
+The default manifest loads 11 extensions. On Unix with stock Pi settings, the initial tools are `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`. Other packages and `defaultTools` can change this set. Memory and checkpoint management use commands rather than model tools.
 
-> **Requirements:** pi `>= 1.10.0`, Node `>= 22.19.0`, and a Unix host for background jobs. `golangci-lint` is optional.
+> **Requirements:** pi `>= 1.10.0`, Node `>= 22.19.0`, and a Unix host for background jobs.
 
 ---
 

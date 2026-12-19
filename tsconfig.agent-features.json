@@ -14,7 +14,6 @@
     ]
   },
   "include": [
-    "extensions/golangci-lint/*.ts",
     "extensions/background-jobs/*.ts",
     "extensions/memory/*.ts",
     "extensions/output/*.ts",

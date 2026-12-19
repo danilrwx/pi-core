@@ -67,19 +67,6 @@
           "modified": false
         }
       ]
-    },
-    {
-      "id": "ai-pi",
-      "kind": "git",
-      "repo": "git@fox.flant.com:deckhouse/virtualization/ai/pi.git",
-      "commit": "7a66ceb37693d0d971a635b4484d65aca43d5b49",
-      "files": [
-        {
-          "path": "extensions/golangci-lint/index.ts",
-          "sha256": "3199838af50bb10ee04cebb691e228a700213d156854715994637152c28fd4d7",
-          "modified": true
-        }
-      ]
     }
   ]
 }

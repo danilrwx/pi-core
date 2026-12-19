@@ -8,7 +8,6 @@ carry notices. Keep this record, license files and regression tests when editing
 |---|---|---|---|
 | [GhabiX/pi-background-job](https://github.com/GhabiX/pi-background-job) | `08389a029beb721429db80bf2f58b44396aebc11` | `extensions/background-jobs/{core,index}.ts`, `test/background-job*.test.mjs` | Copyright 2026 GhabiX, [Apache-2.0](licenses/Apache-2.0-GhabiX.txt) |
 | [GhabiX/pi-btw-cached](https://github.com/GhabiX/pi-btw-cached) | `c7d9867b6d2f5efe69de69264f04b9cdfae0b55a` | `extensions/btw/index.ts`, `test/btw-host.test.mjs` | Copyright 2026 GhabiX, [Apache-2.0](licenses/Apache-2.0-GhabiX.txt) |
-| [deckhouse/virtualization/ai/pi](https://fox.flant.com/deckhouse/virtualization/ai/pi) | `7a66ceb37693d0d971a635b4484d65aca43d5b49` | `extensions/golangci-lint` | Internal source copy; no standalone license file |
 
 Local changes:
 

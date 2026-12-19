@@ -48,7 +48,6 @@
       "extensions/question/index.ts",
       "extensions/memory/index.ts",
       "extensions/notify/index.ts",
-      "extensions/golangci-lint/index.ts",
       "extensions/usage/index.ts"
     ],
     "skills": [
