@@ -81,7 +81,7 @@ for (const [label, options, defaultTools, restricted, initial = expected, search
     ai.fauxAssistantMessage(ai.fauxToolCall('bash', {command:"printf 'repeated build line\\n%.0s' {1..100}"})),
     () => {
       const text = session.agent.state.messages.findLast(m => m.role === 'toolResult')?.content[0]?.text ?? '';
-      const id = text.match(/\/output show ([\w-]+)/)?.[1];
+      const id = text.match(/output_read: ([\w-]+)/)?.[1];
       return !restricted && id ? ai.fauxAssistantMessage(ai.fauxToolCall('output_read', {id,start:45,limit:1})) : ai.fauxAssistantMessage('Done');
     },
     ai.fauxAssistantMessage('Done'),
@@ -89,7 +89,7 @@ for (const [label, options, defaultTools, restricted, initial = expected, search
   await session.prompt('Check the build output.');
   assert.equal(classify.mock.callCount(), 0);
   const results = session.agent.state.messages.filter(m => m.role === 'toolResult');
-  assert.match(results[0].content[0].text, /\/output show/);
+  assert.match(results[0].content[0].text, /98 identical lines omitted/);
   assert.equal(session.getActiveToolNames().includes('output_read'), !restricted);
   if (restricted) assert.doesNotMatch(results[0].content[0].text, /output_read/);
   else assert.match(results[1]?.content[0]?.text ?? '', /45: repeated build line/);

@@ -38,7 +38,7 @@ test('Pi: output_read recovers only current Bash results without running another
     content:[{type:'text',text}],structuredContent:{output:text,truncated:false,exit_code:0}};
   const result = await runner.emitToolResult(event);
   assert.match(result.content[0].text,/output_read/);
-  const id = result.content[0].text.match(/\/output show ([\w-]+)/)[1];
+  const id = result.content[0].text.match(/output_read: ([\w-]+)/)[1];
   assert.doesNotMatch(JSON.stringify(result),/test32/);
   const reader = session.agent.state.tools.find(tool=>tool.name==='output_read');
   const read = async args => (await reader.execute('recover',{id,...args})).content[0].text;
@@ -69,7 +69,7 @@ test('originals: bound pages by bytes, handle long Unicode lines, reject foreign
   let session='one';
   const text='界𐀀'.repeat(5000);
   const id=store.save(session,'call',text);
-  const messages=[message('call',[{type:'text',text:`/output show ${id}`}])];
+  const messages=[message('call',[{type:'text',text:`[output_read: ${id}]`}])];
   const ctx={sessionManager:{getSessionId:()=>session,buildSessionProjection:()=>({messages})}};
   const read=async args=>(await tool.execute('r',{id,...args},undefined,undefined,ctx)).content[0].text;
   session='other'; await assert.rejects(read({}),/unavailable/); session='one';
@@ -97,7 +97,7 @@ test('CodeMode log recovery requires a visible parent and both active tools', as
   let reader, active = ['bash','codemode','output_read'];
   installOriginals({registerTool:def=>{reader=def;},getActiveTools:()=>active,on(){}},store);
   const id = store.save('one','parent','first\nsecond','codemode');
-  const result = message('parent',[{type:'text',text:'/output show '+id}]);
+  const result = message('parent',[{type:'text',text:'[output_read: '+id+']'}]);
   const ctx = {sessionManager:{getSessionId:()=> 'one',buildSessionProjection:()=>({messages:[result]})}};
   const read = () => reader.execute('page',{id,start:2},undefined,undefined,ctx);
   await assert.rejects(read(),/unavailable/);
@@ -147,7 +147,7 @@ test('verbose Go failures: collapse only silent passing pairs; recover from the 
   assert.equal(compact.isError,undefined);
   assert.equal(compact.structuredContent,event.structuredContent);
   assert.equal(event.structuredContent.output,raw);
-  const id = text.match(/\/output show ([\w-]+)/)[1];
+  const id = text.match(/output_read: ([\w-]+)/)[1];
   assert.equal(store.get(id,cwd).text,event.content[0].text);
   const read = ()=>reader.execute('read',{id,search:'Test15'},undefined,undefined,ctx);
   messages.push(message('fail',compact.content));

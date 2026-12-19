@@ -34,7 +34,7 @@ test('real Pi Bash: source previews preserve recovery and never affect nested or
   const store = originalStore();
   t.after(() => store.clear());
   const hooks = [];
-  const pi = {registerCommand(){},on(name,fn){if (name==='tool_result') hooks.push(fn);}};
+  const pi = {getActiveTools:()=>['bash','codemode','output_read'],registerCommand(){},on(name,fn){if (name==='tool_result') hooks.push(fn);}};
   headTail(pi);
   filter(pi,store);
   const ctx = {sessionManager:{getSessionId:()=> 's'},ui:{notify(){}}};
@@ -50,7 +50,7 @@ test('real Pi Bash: source previews preserve recovery and never affect nested or
   const grouped = await hooks[1](search,ctx);
   assert.match(grouped.structuredContent.output,/^File: src\/transport.go\n1:\tRoundTrip/);
   assert.equal(grouped.content[0].text,grouped.structuredContent.output);
-  const original = grouped.content[0].text.match(/\/output show ([\w-]+)/)[1];
+  const original = grouped.content[0].text.match(/output_read: ([\w-]+)/)[1];
   assert.equal(store.get(original,'s').text,raw);
   for (const change of [{parentToolCallId:'nested'},{isError:true},{structuredContent:{...search.structuredContent,truncated:true}}]) {
     assert.equal(await hooks[1]({...search,...change},ctx),undefined);
@@ -61,7 +61,7 @@ test('real Pi Bash: source previews preserve recovery and never affect nested or
   assert.equal(page.structuredContent.output,text);
   assert.match(text,/780 lines omitted/);
   assert.doesNotMatch(text,/example_500 /);
-  const id = text.match(/\/output show ([\w-]+)/)[1];
+  const id = text.match(/output_read: ([\w-]+)/)[1];
   assert.equal(store.get(id,'s').text,code(900));
   const large = await run(4000);
   const path = large.details.fullOutputPath;
@@ -137,7 +137,7 @@ test('Pi Bash log: compact only successful standalone output, keep both represen
   const event = {toolName:'bash',toolCallId:'log',input,...result};
   const ctx = {sessionManager:{getSessionId:()=> 'jobs'},ui:{notify(){}}};
   let hook;
-  filter({registerCommand(){},on(name,fn){if (name==='tool_result') hook=fn;}},store);
+  filter({getActiveTools:()=>['bash','codemode','output_read'],registerCommand(){},on(name,fn){if (name==='tool_result') hook=fn;}},store);
   for (const change of [{parentToolCallId:'nested'},{isError:true},{structuredContent:{...event.structuredContent,truncated:true}}]) {
     assert.equal(await hook({...event,...change},ctx),undefined);
   }
@@ -148,7 +148,7 @@ test('Pi Bash log: compact only successful standalone output, keep both represen
     const text = page.content[0].text;
     assert.equal(text,page.structuredContent.output);
     assert.match(text,/Log preview: lines 2–499 omitted.*FINAL done/s);
-    const id = text.match(/\/output show ([\w-]+)/)[1];
+    const id = text.match(/output_read: ([\w-]+)/)[1];
     assert.equal(store.get(id,'jobs').text,raw);
     const { localSavings } = await jiti.import('../extensions/lib/local-savings.ts');
     assert.deepEqual(localSavings('jobs'),[{category:'Bash log',count:1,bytes:Buffer.byteLength(raw)-Buffer.byteLength(text)}]);
@@ -171,7 +171,7 @@ test('CodeMode previews only a verbatim single log return, preserving the JS inp
   const event = {toolName:'codemode',toolCallId:'nested',input:{},content:[header,{type:'text',text}],details:{calls:[call]}};
   const ctx = {sessionManager:{getSessionId:()=> 'js'},ui:{notify(){}}};
   let hook;
-  filter({registerCommand(){},on(name,fn){if (name==='tool_result') hook=fn;}},store);
+  filter({getActiveTools:()=>['bash','codemode','output_read'],registerCommand(){},on(name,fn){if (name==='tool_result') hook=fn;}},store);
   const run = async (outer={},inner={},context=ctx) => {
     assert.equal(await hook({...child,...inner},ctx),undefined);
     assert.equal(child.structuredContent.output,text);
@@ -192,7 +192,7 @@ test('CodeMode previews only a verbatim single log return, preserving the JS inp
   assert.deepEqual(page.content[0],header);
   const body = page.content[1].text;
   assert.match(body,/Log preview: lines 2–499 omitted.*FINAL done/s);
-  const id = body.match(/\/output show ([\w-]+)/)[1];
+  const id = body.match(/output_read: ([\w-]+)/)[1];
   assert.equal(store.get(id,'js').text,text);
   assert.equal(store.get(id,'js').tool,'codemode');
   assert.equal(await hook(event,ctx),undefined);
@@ -208,7 +208,7 @@ test('CodeMode and direct Bash share local previews; exact SDK JSON keeps all me
   t.after(async () => {store.clear();process.env=env;await rm(dir,{recursive:true,force:true});});
   await writeFile(join(dir,'classifier.json'),JSON.stringify({order:['demo'],features:{output:'on'}}));
   const hooks = {};
-  filter({registerCommand(){},on(name,fn){hooks[name]=fn;}},store);
+  filter({getActiveTools:()=>['bash','codemode','output_read'],registerCommand(){},on(name,fn){hooks[name]=fn;}},store);
   let registryAccess = 0;
   const ctx = {sessionManager:{getSessionId:()=> 'preview'},get modelRegistry(){registryAccess++;return {};}};
   const send = event => hooks.tool_result(event,ctx);
@@ -222,7 +222,7 @@ test('CodeMode and direct Bash share local previews; exact SDK JSON keeps all me
     assert.equal(await send({...event,parentToolCallId:'outer'}),undefined);
     return send(outer(text));
   };
-  const strip = text => text.split('\n[Original:')[0];
+  const strip = text => text.split('\n[output_read:')[0];
   for (const [command,raw] of [
     ['git status --short',rows(i=>' M packages/shipping/generated/zone-'+i+'.mjs')],
     ['rg -n RoundTrip .',rows(i=>'src/transport.go:'+(i+1)+':\tRoundTrip()')],
@@ -250,7 +250,7 @@ test('CodeMode and direct Bash share local previews; exact SDK JSON keeps all me
     assert.deepEqual({...data,output:raw},event.structuredContent);
     assert.equal(strip(data.output),strip(direct.content[0].text));
     assert.equal(strip(plain.content[1].text),strip(data.output));
-    assert.equal(store.get(data.output.match(/\/output show ([\w-]+)/)[1],'preview').text,raw);
+    assert.equal(store.get(data.output.match(/output_read: ([\w-]+)/)[1],'preview').text,raw);
     assert.equal(await run(event,JSON.stringify({...event.structuredContent,exit_code:1})),undefined);
     assert.equal(event.structuredContent.output,raw);
   }

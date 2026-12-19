@@ -112,7 +112,7 @@ test('short Git status groups paths reversibly, never hides entries or falls bac
   for (const command of ['git status --short','git status -s']) {
     const input = {command};
     const result = await f.output(text,{input});
-    const output = result.structuredContent.output.split('\n[Original:')[0];
+    const output = result.structuredContent.output.split('\n[output_read:')[0];
     let prefix = '';
     const decoded = output.split('\n').flatMap(line=>{
       if (!line) return [line];

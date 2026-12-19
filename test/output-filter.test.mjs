@@ -41,14 +41,14 @@ test('output toggles local filtering immediately and leaves unsupported or mixed
     else process.env.PI_CODING_AGENT_DIR = prior;
     rmSync(dir, {recursive:true, force:true});
   });
-  const hooks = {}, commands = {}, notes = [], viewed = [];
-  filter.default({on(name,fn){hooks[name]=fn;}, registerCommand(name,cmd){commands[name]=cmd;}});
+  const hooks = {}, commands = {}, notes = [];
+  filter.default({getActiveTools:()=>['bash','output_read'],on(name,fn){hooks[name]=fn;}, registerCommand(name,cmd){commands[name]=cmd;}});
   assert.deepEqual(Object.keys(commands), ['output']);
   const {handler:command, getArgumentCompletions:complete} = commands.output;
-  assert.deepEqual(complete('').map(item => item.value), ['on','off','status','show']);
-  assert.deepEqual(complete('sh').map(item => item.value), ['show']);
+  assert.deepEqual(complete('').map(item => item.value), ['on','off','status']);
+  assert.equal(complete('sh'),null);
   assert.equal(complete('show '),null);
-  const ctx = {ui:{notify:msg => notes.push(msg),editor:(_,text) => viewed.push(text)},sessionManager:{getSessionId:()=>dir}};
+  const ctx = {ui:{notify:msg => notes.push(msg)},sessionManager:{getSessionId:()=>dir}};
   const hook = hooks.tool_result;
   assert.equal(outputEnabled(),true);
   await command('off',ctx);
@@ -73,8 +73,8 @@ test('output toggles local filtering immediately and leaves unsupported or mixed
   const filtered = await hook(event,ctx);
   const output = filtered.content[0].text;
   assert.equal(filtered.structuredContent.output,output);
-  const id = output.match(/\/output show ([\w-]+)/)[1];
-  assert.equal(output, 'PRIVATE duplicate\n[98 identical lines omitted]\nPRIVATE duplicate\nwarning: keep\nProgress: 1%\n[98 progress updates omitted]\nProgress: 100%\ndone\n\n[Original: /output show '+id+' (last 12, 30 min)]');
+  const id = output.match(/output_read: ([\w-]+)/)[1];
+  assert.equal(output, 'PRIVATE duplicate\n[98 identical lines omitted]\nPRIVATE duplicate\nwarning: keep\nProgress: 1%\n[98 progress updates omitted]\nProgress: 100%\ndone\n\n[output_read: '+id+']');
   const run = (command,text) => hook({...event,input:{command},content:[{type:'text',text}],structuredContent:{...event.structuredContent,output:text}},ctx);
   const build = rows(i => 'Compiling private-'+i+' v1.2.3')+'\nwarning: keep\nArtifact ID: X';
   assert.match((await run('make build',build)).content[0].text,/58 build steps omitted[\s\S]*warning: keep\nArtifact ID: X/);
@@ -90,7 +90,7 @@ test('output toggles local filtering immediately and leaves unsupported or mixed
   await command('off',ctx);
   assert.equal(await hook(event,ctx),undefined);
   await command('show '+id,ctx);
-  assert.deepEqual(viewed,[result.content[0].text]);
+  assert.equal(notes.at(-1),'Use /output [on|off|status]');
 });
 
 const { candidate } = await jiti.import('../extensions/output/compact.ts');

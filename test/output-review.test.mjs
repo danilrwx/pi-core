@@ -38,7 +38,7 @@ test('patches never use generic grouping, including the retired overview option'
   assert.equal(candidate(text, 'git diff --cached # overview'), undefined);
 });
 
-test('local savings and private session-local review with eviction', async t => {
+test('local savings and session-local recovery with eviction', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-review-'));
   const prior = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -48,31 +48,25 @@ test('local savings and private session-local review with eviction', async t => 
     rmSync(dir, {recursive:true, force:true});
   });
   writeFileSync(join(dir,'pi-core.json'),JSON.stringify({output:true}));
-  let hook, session = 'one';
-  const commands = {}, viewed = [], notes = [];
-  filter({on(name, fn) { if (name === 'tool_result') hook = fn; }, registerCommand(name, cmd) { commands[name] = cmd.handler; }});
-  const ctx = {sessionManager:{getSessionId:() => session}, ui:{notify:msg => notes.push(msg), editor:(_, text) => viewed.push(text)}};
+  const { originalStore } = await jiti.import('../extensions/output/originals.ts');
+  const store = originalStore();
+  t.after(() => store.clear());
+  let hook;
+  const session = 'one';
+  const commands = {}, notes = [];
+  filter({getActiveTools:()=>['bash','output_read'],on(name, fn) { if (name === 'tool_result') hook = fn; }, registerCommand(name, cmd) { commands[name] = cmd.handler; }},store);
+  const ctx = {sessionManager:{getSessionId:() => session}, ui:{notify:msg => notes.push(msg)}};
   const text = rows(i => `Compiling private-entry${i} v1.2.3`);
   const run = () => hook({toolName:'bash',input:{command:'cargo build'},content:[{type:'text',text}],structuredContent:{output:text,exit_code:0,truncated:false}},ctx);
   const out = await run();
-  const id = out.content[0].text.match(/\/output show ([\w-]+)/)[1];
+  const id = out.content[0].text.match(/output_read: ([\w-]+)/)[1];
   assert.deepEqual(localSavings(session),[{category:'Build',count:1,bytes:Buffer.byteLength(text)-Buffer.byteLength(out.content[0].text)}]);
   assert.doesNotMatch(JSON.stringify(out), /entry26/);
-  await commands.output(`show ${id}`,ctx);
-  assert.deepEqual(viewed,[text]);
-  session = 'two';
-  await commands.output(`show ${id}`,ctx);
-  assert.match(notes.at(-1), /unavailable/);
-  session = 'one';
+  assert.equal(store.get(id,session).text,text);
+  assert.equal(store.get(id,'two'),undefined);
   for (let i=0;i<12;i++) await run();
-  await commands.output(`show ${id}`,ctx);
-  assert.equal(notes.length,2);
-  for (const args of ['show', 'show one two']) {
-    await commands.output(args,ctx);
-    assert.equal(notes.at(-1),'Use /output show ID');
-  }
+  assert.equal(store.get(id,session),undefined);
   await commands.output('status',ctx);
   assert.match(notes.at(-1), /Output filter: on/);
   assert.doesNotMatch(notes.at(-1), /private-entry/);
-  assert.deepEqual(viewed,[text]);
 });

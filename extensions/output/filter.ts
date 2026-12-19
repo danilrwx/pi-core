@@ -36,28 +36,19 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
   pi.on('agent_start', () => { meter.reset(); pending.clear(); });
   pi.on('agent_end', () => { pending.clear(); });
   pi.registerCommand('output', {
-    description: 'Filter repetitive Bash output, inspect Token Saver statistics or show an original result.',
-    getArgumentCompletions: prefix => completeArgs(prefix, ['on', 'off', 'status', 'show'], {}, {
-      on: 'Enable local filtering', off: 'Disable filtering', status: 'Show current settings and statistics', show: 'Open the original by ID',
+    description: 'Filter repetitive Bash output or inspect Token Saver statistics.',
+    getArgumentCompletions: prefix => completeArgs(prefix, ['on', 'off', 'status'], {}, {
+      on: 'Enable local filtering', off: 'Disable filtering', status: 'Show current settings and statistics',
     }),
     async handler(args, ctx) {
-      const [mode, id, extra] = args.trim().split(/\s+/);
-      if (mode === 'show') {
-        if (!id || extra) return ctx.ui.notify('Use /output show ID', 'error');
-        const original = originals.get(id, ctx.sessionManager?.getSessionId() ?? ctx);
-        if (!original) {
-          return ctx.ui.notify('Original unavailable or expired.', 'warning');
-        }
-        await ctx.ui.editor('Original output (edits discarded)', original.text);
-        return;
-      }
-      if (!id && (!mode || mode === 'status')) {
+      const mode = args.trim();
+      if (!mode || mode === 'status') {
         const last = ctx.sessionManager?.getBranch?.().slice().reverse().find(e => e.type === 'message' && e.message.role === 'assistant');
         const info = last?.type === 'message' && last.message.role === 'assistant' ? providerReport(last.message.usage) : '';
         return ctx.ui.notify(`Output filter: ${outputEnabled() ? 'on' : 'off'}. For generated diffs, end git diff with # ranges.${meter.report(ctx.sessionManager?.getSessionId())}${info}`, 'info');
       }
-      if (id || (mode !== 'off' && mode !== 'on')) {
-        return ctx.ui.notify('Use /output [on|off|status] or /output show ID', 'error');
+      if (mode !== 'off' && mode !== 'on') {
+        return ctx.ui.notify('Use /output [on|off|status]', 'error');
       }
       try { setOutputEnabled(mode === 'on'); }
       catch { return ctx.ui.notify('Could not update pi-core.json. Check the file and its permissions.', 'error'); }
@@ -128,11 +119,12 @@ export default function outputFilter(pi: ExtensionAPI, originals = originalStore
     try {
       const compact = page || (plan && plan.render()?.output);
       if (!compact) return;
-      const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash', !!event.isError);
-      // Keep recovery model-only. The SDK excludes tools outside an explicit allowlist.
       enableOutputTools(pi, ['output_read']);
-      const reader = pi.getActiveTools?.().includes('output_read') ? ' or output_read by ID' : '';
-      const previewText = `${compact}\n[Original: /output show ${id}${reader} (last 12, 30 min)]`;
+      let previewText = compact;
+      if (pi.getActiveTools?.().includes('output_read')) {
+        const id = originals.save(session, event.toolCallId, part.text, script ? 'codemode' : 'bash', !!event.isError);
+        previewText += `\n[output_read: ${id}]`;
+      }
       const output = render(previewText);
       if (row) {
         const kind = plan?.kindsPresent[0];

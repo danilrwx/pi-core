@@ -1,56 +1,42 @@
-# Third-party source provenance
+# Third-party code and licenses
 
-These are maintained source copies, not automatically updated dependencies.
-Original copyrights and license terms remain applicable. Modified source files
-carry notices. Keep this record, license files and regression tests when editing.
+pi-core includes three source copies. They do not update automatically. Keep the copyright notices, licenses and regression tests when changing them.
 
-| Source | Exact upstream commit | Copied files | License |
-|---|---|---|---|
-| [GhabiX/pi-background-job](https://github.com/GhabiX/pi-background-job) | `08389a029beb721429db80bf2f58b44396aebc11` | `extensions/background-jobs/{core,index}.ts`, `test/background-job*.test.mjs` | Copyright 2026 GhabiX, [Apache-2.0](licenses/Apache-2.0-GhabiX.txt) |
-| [GhabiX/pi-btw-cached](https://github.com/GhabiX/pi-btw-cached) | `c7d9867b6d2f5efe69de69264f04b9cdfae0b55a` | `extensions/btw/index.ts`, `test/btw-host.test.mjs` | Copyright 2026 GhabiX, [Apache-2.0](licenses/Apache-2.0-GhabiX.txt) |
+[Source inventory and SHA-256 hashes](third-party.lock.json) · [Local development](docs/reference.md#local-checkout)
 
-Local changes:
+## Background jobs and side questions
 
-- Background jobs check the effective shell command before spawning.
-- Private log/record modes; a shared 8 MiB hard log cap and continued output draining.
-- Quoted, explicitly untrusted model-facing event output.
-- Side-request abort, deadline and separate usage status, preserving request-prefix design.
-- Portable test loading with the installed Pi SDK and additional regression tests.
+Both projects are copyright 2026 GhabiX and use the [Apache 2.0 license](licenses/Apache-2.0-GhabiX.txt). The links below point to the exact upstream revisions.
 
-## Verification
+### [pi-background-job](https://github.com/GhabiX/pi-background-job/tree/08389a029beb721429db80bf2f58b44396aebc11)
 
-`third-party.lock.json` is the machine-readable inventory: source commits and
-SHA-256 hashes for every vendored file and license. Check it offline with:
+- **Files:** `extensions/background-jobs/core.ts`, `extensions/background-jobs/index.ts` and `test/background-job*.test.mjs`.
+- **Local changes:** check the shell command before launch, restrict access to logs and records, and cap combined output at 8 MiB per job. The process keeps draining output after the log fills. Job messages label command output as untrusted.
 
-```sh
-npm run third-party:check
-```
+### [pi-btw-cached](https://github.com/GhabiX/pi-btw-cached/tree/c7d9867b6d2f5efe69de69264f04b9cdfae0b55a)
 
-Rules:
+- **Files:** `extensions/btw/index.ts` and `test/btw-host.test.mjs`.
+- **Local changes:** add cancellation, a deadline and separate usage reporting. Keep the original request prefix for cache reuse.
 
-- **exact files** (WASM, licenses) must hash to the recorded value;
-- **modified files** (`modified: true`) are hashed in their local form; the
-  upstream commit remains their base, so a future update must reintroduce or
-  adapt the local changes deliberately;
-- files under `vendor/` and `licenses/` must all be listed;
-- `npm run third-party:lock` refreshes existing hashes after an intentional
-  update. It never downloads upstream and never adds undeclared files.
-
-There is no automatic upstream updater. Updates are a reviewed change: fetch the
-pinned upstream commit/tarball, update the copy, run the tests, then refresh the
-lock.
+Both test suites load the installed Pi SDK and include local regression tests.
 
 ## Bash grammar
 
-`vendor/tree-sitter-bash/tree-sitter-bash.wasm` and its LICENSE are copied from the
-official `tree-sitter-bash@0.25.1` npm tarball (git head
-`801326684a26ffc4e749bb016c50c6c30bdfa345`), MIT. No native build scripts were run.
-The `web-tree-sitter` runtime version is recorded in package-lock.json.
+The [tree-sitter-bash 0.25.1 npm archive](https://registry.npmjs.org/tree-sitter-bash/-/tree-sitter-bash-0.25.1.tgz) supplied the [WASM grammar](vendor/tree-sitter-bash/tree-sitter-bash.wasm) and [MIT license](vendor/tree-sitter-bash/LICENSE). No native build scripts ran during extraction. [package-lock.json](package-lock.json) pins the `web-tree-sitter` runtime.
 
-- Source: https://registry.npmjs.org/tree-sitter-bash/-/tree-sitter-bash-0.25.1.tgz
-- Tarball SHA-512 (verified against npm metadata before extraction):
-  `7hMytuYIMoXOq24yRulgIxthE9YmggZIOHCyPTTuJcu6EU54tYD+4G39cUb28kxC6jMf/AbPfWGLQtgPTdh3xw==`
-- WASM SHA-256:
-  `8292919c88a0f7d3fb31d0cd0253ca5a9531bc1ede82b0537f2c63dd8abe6a7a`
+- Git revision: `801326684a26ffc4e749bb016c50c6c30bdfa345`
+- Archive SHA-512, verified against npm metadata: `7hMytuYIMoXOq24yRulgIxthE9YmggZIOHCyPTTuJcu6EU54tYD+4G39cUb28kxC6jMf/AbPfWGLQtgPTdh3xw==`
+- WASM SHA-256: `8292919c88a0f7d3fb31d0cd0253ca5a9531bc1ede82b0537f2c63dd8abe6a7a`
 
-Partial-output labeling and read tracking are written locally.
+## Verification
+
+Run `npm run third-party:check` offline. It checks files and licenses against the inventory and rejects unlisted files under `vendor/` or `licenses/`.
+
+For an intentional update:
+
+1. Review the upstream revision and license. Update the inventory and this document if the source, revision or file list changes.
+2. Copy the files. Preserve or adapt the local changes described above. Entries marked `modified: true` track the local version, not the upstream bytes.
+3. Run `npm run test:agent-features` and inspect the diff.
+4. Run `npm run third-party:lock`, review the hash changes and run `npm run third-party:check` again.
+
+The lock command only refreshes hashes for declared files. It does not download upstream code or add new files.

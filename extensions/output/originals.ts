@@ -83,7 +83,7 @@ export function installOriginals(pi:ExtensionAPI, store:ReturnType<typeof origin
       if (!item?.call || !pi.getActiveTools().includes('bash') || !pi.getActiveTools().includes(item.tool) ||
           !ctx.sessionManager.buildSessionProjection().messages.some(m =>
         m.role === 'toolResult' && m.toolName === item.tool && m.toolCallId === item.call && !!m.isError === item.failed &&
-        m.content.some(p => p.type === 'text' && p.text.includes(`/output show ${params.id}`)))) {
+        m.content.some(p => p.type === 'text' && p.text.includes(`[output_read: ${params.id}]`)))) {
         throw new Error('Original unavailable or expired.');
       }
       return {content:[{type:'text',text:page(item.text,params)}],details:{}};

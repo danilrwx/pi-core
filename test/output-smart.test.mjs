@@ -17,12 +17,12 @@ async function setup(t) {
   t.after(async () => {store.clear(); process.env = env; await rm(dir,{recursive:true,force:true});});
   const mode = output => writeFile(join(dir,'pi-core.json'),JSON.stringify({output}));
   await mode(true);
-  filter({on(name,fn){hooks[name]=fn;},registerCommand(){}},store);
+  filter({getActiveTools:()=>['bash','output_read'],on(name,fn){hooks[name]=fn;},registerCommand(){}},store);
   const ctx = {sessionManager:{getSessionId:()=>dir},ui:{notify(){}}};
   const run = (command,output,changes={},exit=0) => hooks.tool_result({toolName:'bash',toolCallId:'id',isError:!!exit,
     input:{command},content:[{type:'text',text:output+(exit?'\n\nCommand exited with code 1':'')}],
     structuredContent:{output,truncated:false,exit_code:exit},...changes},ctx);
-  const original = text => store.get(text.split('\n').at(-1).match(/^\[Original: \/output show ([a-f0-9-]{36}) /)[1],dir);
+  const original = text => store.get(text.split('\n').at(-1).match(/^\[output_read: ([a-f0-9-]{36})\]$/)[1],dir);
   return {dir,mode,run,original};
 }
 
@@ -138,7 +138,7 @@ test('mixed search batches preserve unrelated text, order, original metadata and
   const cmd = 'rg -n foo src | head -80; git status --short';
   const path = 'internal/controllers/example/reconcile.go:';
   const rows = Array.from({length:80},(_,i)=>path+(i+1)+':\tfoo:  ');
-  const raw = [...rows,'Use /output show ID',' M staged.go','ERROR: unresolved',...rows,''].join('\n');
+  const raw = [...rows,'[output_read: invalid]',' M staged.go','ERROR: unresolved',...rows,''].join('\n');
   const result = await run(cmd,raw);
   const text = result.content[0].text;
   assert.ok(text.startsWith('[Prefix next 80 lines with '+path+']\n1:\tfoo:  '));
