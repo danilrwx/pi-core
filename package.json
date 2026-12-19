@@ -40,6 +40,7 @@
     "extensions": [
       "extensions/classifier/index.ts",
       "extensions/solo/index.ts",
+      "extensions/exa/index.ts",
       "extensions/background-jobs/index.ts",
       "extensions/btw/index.ts",
       "extensions/output/index.ts",
@@ -49,9 +50,6 @@
       "extensions/memory/index.ts",
       "extensions/notify/index.ts",
       "extensions/usage/index.ts"
-    ],
-    "skills": [
-      "skills"
     ]
   },
   "peerDependenciesMeta": {

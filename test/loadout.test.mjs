@@ -31,6 +31,9 @@ for (const [label, options, defaultTools, restricted] of [
     noSkills:true, noThemes:true, noContextFiles:true, noPromptTemplates:true, additionalExtensionPaths:paths});
   await resourceLoader.reload();
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
+  const exa = resourceLoader.getExtensions().runtime.mcpServers.get('exa');
+  assert.equal(exa?.config.url, 'https://mcp.exa.ai/mcp?tools=web_search_exa');
+  assert.equal(exa.config.exposure, 'deferred');
   const {session} = await sdk.createAgentSession({cwd, agentDir:cwd, settingsManager, resourceLoader, modelRuntime,
     model:faux.getModel(), sessionManager:sdk.SessionManager.inMemory(cwd), ...options});
   t.after(() => session.dispose());

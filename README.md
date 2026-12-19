@@ -132,7 +132,7 @@ For example, a Node.js test run returned 7,179 characters of JSON. The preview u
 
 **Need the original?** Use `/output show <id>`. Pi keeps up to 12 originals of shortened shell results in memory for up to 30 minutes. When available, `output_read` lets the model search an original without repeating the command.
 
-[All 11 extensions](docs/reference.md#what-is-inside) · [Bundled skills](skills/) · [Filter rules and recovery](docs/reference.md#output-filtering)
+[All 12 extensions](docs/reference.md#what-is-inside) · [Filter rules and recovery](docs/reference.md#output-filtering)
 
 ## Measure your own session
 
@@ -149,6 +149,8 @@ Use `/output status` to check how often Pi retrieved originals. Open `/usage tod
 `/cache` separates new input tokens from cache reads and writes. It shows how many turns supplied all three counts and flags changes to the request prefix.
 
 ## What leaves your machine
+
+- **Exa web search is bundled.** Pi connects to `mcp.exa.ai` at session startup. Search calls send their arguments to Exa. Disable the `exa` extension in `pi config` to opt out.
 
 - **Local by default** applies to filtering and memory retrieval. Your chat model still receives the conversation, including selected notes and tool results.
 - **Jev is optional.** Existing explicit settings still apply. Check `/jev status` before use. Even previews can incur charges. For shell filtering, Jev receives counts and fixed questions, not commands or log text. For ambiguous memory matches, it can receive queries and note summaries. Skill selection does not use Jev.

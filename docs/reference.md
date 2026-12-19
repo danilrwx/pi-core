@@ -12,6 +12,7 @@
 | [`btw`](../extensions/btw) | `/btw <question>` sends the latest main-session request plus a side question. No tools, no history mutation, 90-second deadline, separate cost status. |
 | [`todo`](../extensions/todo) | `todo_write` maintains a persistent checklist above the editor. The agent is prompted to use it on request or for three or more distinct milestones. Investigating, fixing and testing one bug counts as one milestone. Press `Alt+T` to collapse it. `Ctrl+Shift+Y` or `/todos` opens the details. |
 | [`question`](../extensions/question) | A 1–4 question terminal dialog with tabs, multi-select, free-text answers, and a single blocking tool call. |
+| [`exa`](../extensions/exa) | Registers Exa web search with the built-in MCP client. Pi connects at startup and exposes the tool through `tool_search`. Inspect it with `/mcp`. An `exa` entry in `mcp.json` takes precedence. |
 | [`usage`](../extensions/usage) | `/usage`: session, today, week, month, all time, Jev, cache and context (keys 1–8). `/context` and `/cache` open their tabs directly. `/cache warming` controls idle warming (30 min, $0.05 budget, $0.005 minimum expected savings by default). |
 | [`notify`](../extensions/notify) | OSC 99 in Kitty, OSC 777 elsewhere. Fires when the agent is ready or needs input, not after every low-level retry. |
 | [`solo`](../extensions/solo) | Keeps `task`, `delegate` and `orchestrate` disabled in interactive sessions, including nested calls. Does not replace the editor or change SDK sessions. |
@@ -227,7 +228,7 @@ npm ci --ignore-scripts
 pi install "$PWD"
 ```
 
-The default manifest loads 11 extensions. On Unix with stock Pi settings, the initial tools are `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`. Other packages and `defaultTools` can change this set. Memory and checkpoint management use commands rather than model tools.
+The default manifest loads 12 extensions. On Unix with stock Pi settings, the initial tools are `read`, `bash`, `edit`, `write`, `background_job`, `todo_write` and `question`. Other packages and `defaultTools` can change this set. Memory and checkpoint management use commands rather than model tools.
 
 > **Requirements:** pi `>= 1.10.0`, Node `>= 22.19.0`, and a Unix host for background jobs.
 
@@ -246,7 +247,6 @@ pi-core/
 │   └── ...                  one directory per feature
 ├── licenses/                third-party license texts
 ├── scripts/third-party.mjs  offline lock verification
-├── skills/                  local skill definitions
 ├── test/                    Node test runner suites
 ├── third-party.lock.json    SHA-256 inventory of vendored files
 ├── vendor/                  pinned Bash grammar
